@@ -3,13 +3,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from fast_cache import (
-    clear_fast_cache,
-    get_or_create_cache_key,
-    load_fast_cache,
-    lookup_cache_key,
-    save_fast_cache,
-)
+try:
+    from fast_cache import (
+        clear_fast_cache,
+        get_or_create_cache_key,
+        load_fast_cache,
+        lookup_cache_key,
+        save_fast_cache,
+    )
+except ImportError as error:  # pragma: no cover - GTK/libsecret is Linux-only
+    raise unittest.SkipTest(f"fast_cache needs the GTK desktop stack: {error}")
+
 from keepass_reader import Entry
 
 

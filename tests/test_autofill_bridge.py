@@ -6,14 +6,18 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from autofill_bridge import (
-    BridgeState,
-    create_server,
-    normalize_https_origin,
-    origin_match_kind,
-    origins_match,
-)
-from biometric_unlock import VaultPrefs
+try:
+    from autofill_bridge import (
+        BridgeState,
+        create_server,
+        normalize_https_origin,
+        origin_match_kind,
+        origins_match,
+    )
+    from biometric_unlock import VaultPrefs
+except ImportError as error:  # pragma: no cover - GTK/libsecret is Linux-only
+    raise unittest.SkipTest(f"autofill_bridge needs the GTK desktop stack: {error}")
+
 from keepass_reader import Entry
 
 

@@ -4,7 +4,10 @@ import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
-import biometric_unlock as bio
+try:
+    import biometric_unlock as bio
+except ImportError as error:  # pragma: no cover - GTK/libsecret is Linux-only
+    raise unittest.SkipTest(f"biometric_unlock needs the GTK desktop stack: {error}")
 
 
 class BiometricUnlockTests(unittest.TestCase):

@@ -1,11 +1,11 @@
 import json
-import stat
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+from platform_compat import owner_only
 import sodium
 import vault
 
@@ -39,7 +39,7 @@ class VaultTests(unittest.TestCase):
         for value in ENTRY.values():
             self.assertNotIn(value.encode(), data)
         self.assertNotIn(MASTER, data)
-        self.assertEqual(stat.S_IMODE(self.source.stat().st_mode), 0o600)
+        self.assertTrue(owner_only(self.source))
 
     def test_wrong_master_and_tampered_entries(self):
         with self.assertRaises(sodium.AuthenticationError):
