@@ -1,0 +1,74 @@
+<p align="center">
+  <img src="assets/muhur-icon-rounded-256.png" width="104" alt="Mühür Logo" />
+</p>
+
+<h1 align="center">Mühür · Türkçe Kurulum Rehberi</h1>
+
+<p align="center">
+  <strong>Windows + iPhone + Chrome/Edge</strong> için sıfır sunucu masraflı, uçtan uca şifreli kişisel parola ve 2FA yöneticisi.<br/>
+  <a href="README.md">🇬🇧 English README</a>
+</p>
+
+---
+
+## 4 Adımda Kurulum (Windows + iPhone)
+
+### 1. Ücretsiz Kişisel HTTPS Senkron Sunucunu Aç (2 dk)
+Sunucuya veya VPN'e ihtiyacın yok — kendi ücretsiz Cloudflare hesabında 2 dakikada açılır (verilerin cihazda AES-256-GCM ile şifrelenir, Cloudflare düz metin görmez):
+
+```bash
+git clone https://github.com/Metrohan/muhur.git
+cd muhur/server-cloudflare
+npx wrangler login
+npx wrangler d1 create muhur-sync-db
+```
+1. Çıktıdaki `database_id` değerini `wrangler.toml` içine yapıştır.
+2. Veritabanı tablolarını kur ve yayınla:
+   ```bash
+   npx wrangler d1 execute muhur-sync-db --remote --file=schema.sql
+   npx wrangler deploy
+   ```
+3. İlk cihaz belirtecini üret (tek seferlik, sonra otomatik kilitlenir):
+   ```bash
+   curl -s -X POST https://muhur-sync.<alt-alanin>.workers.dev/v1/bootstrap
+   ```
+   Ekrana gelen 43 karakterlik `token` değerini kopyala.
+
+---
+
+### 2. Windows'a Mühür'ü Kur
+1. [Son sürümden `Muhur-Setup.exe`](https://github.com/Metrohan/muhur/releases/latest/download/Muhur-Setup.exe) dosyasını indir ve çift tıkla (yönetici izni veya Python kurulumu gerekmez).
+2. Kurulum bitince **Mühür** açılır.
+3. **"Sunucu & Cihaz Ayarları"** bölümünü aç:
+   - **Sunucu Adresi:** `https://muhur-sync.<alt-alanin>.workers.dev`
+   - **Cihaz Belirteci:** 1. adımda aldığın 43 karakterlik token
+4. Kendine güçlü bir **Ana Parola** belirleyip **Kilidi Aç**'a bas.
+
+---
+
+### 3. iPhone'a Kur ve Tek Hamlede Eşleştir
+1. iPhone'da **SideStore** (veya AltStore) uygulamasını aç → **Sources (+)** → şu adresi ekle:
+   ```text
+   https://raw.githubusercontent.com/Metrohan/muhur/main/altstore-source.json
+   ```
+2. **Mühür** uygulamasını tek dokunuşla kur (yeni sürümler otomatik gelir).
+3. Windows'taki Mühür'de üstten **iPhone QR** düğmesine bas.
+4. iPhone'da **Mühür → Eşleştir → Masaüstünden QR Kod Tara** deyip kamerayla okut — tüm şifrelerin Face ID kilidiyle iPhone'a iner!
+
+**iPhone Şifreler (Apple Passwords) aktarmak için:**
+- iPhone'da **Ayarlar → Uygulamalar → Safari → Dışa Aktar → Parolalar** ile Dosyalar'a kaydet (`.zip` gelirse dokunup aç → `Passwords.csv`).
+- Mühür'de sol üst **`•••` → Apple Passwords / CSV İçe Aktar** deyip `Passwords.csv`'yi seç. Aktarım bitince düz metin CSV'yi Dosyalar'dan silmeyi unutma.
+
+---
+
+### 4. Chrome / Edge / Brave Otomatik Doldurma Eklentisi
+1. [`muhur-chrome-0.3.1.zip`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-chrome-0.3.1.zip) dosyasını indirip bir klasöre çıkar.
+2. Tarayıcıda `chrome://extensions` (Edge'de `edge://extensions`) adresine git → **Geliştirici modu**'nu aç → **Paketlenmemiş öğe yükle** → çıkardığın klasörü seç.
+3. Windows'taki Mühür penceresinde üstten **Eklenti Belirteci**'ne tıkla (panoya kopyalanır) ve eklenti ikonuna basıp belirteci yapıştır.
+
+Artık tüm sitelerde form içi zümrüt anahtar simgesiyle tek tık doldurma, 2FA kodunun otomatik panoya kopyalanması ve yeni şifre kaydetme/güncelleme çalışır.
+
+---
+
+## Linux Kullanıcıları İçin
+Linux'ta yerel GTK4 + Libadwaita uygulaması (`python3 -B desktop.py`), `fprintd` parmak izi, isteğe bağlı TPM2 + `polkit` (`sudo ./polkit/install_tpm_polkit.sh`) ve `Super+Alt+P` global hızlı arama (`python3 -B quick_search.py`) desteklenir. Ayrıntılar için [README.md](README.md) ve [SECURITY.md](SECURITY.md) dosyalarına bakabilirsin.
