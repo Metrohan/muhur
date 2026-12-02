@@ -102,6 +102,50 @@ final class VaultViewModel: ObservableObject {
         )
         statusMessage = "Kopyalandı · 20 sn sonra temizlenecek"
     }
+
+    func addAndPushEntry(title: String, username: String, url: String, password: String, notes: String) async throws {
+        guard let key = activeKeyData else {
+            throw KeychainError.notFound
+        }
+        guard let token = KeychainStore.loadDeviceToken(), !cache.vaultId.isEmpty else {
+            throw SyncClientError.unauthorized
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, !password.isEmpty else {
+            throw RecordV1Error.invalidIdentity
+        }
+        let newUUID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let entry = VaultEntry(
+            title: cleanTitle,
+            group: "Passwords",
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            url: url.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: password,
+            notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
+            uuid: newUUID
+        )
+        let payload = try RecordV1.encodeEntry(entry)
+        let recId = RecordV1.recordId(for: entry)
+        let revId = RecordV1.sha256Hex32(payload)
+        let sealed = try RecordV1.seal(
+            keyData: key,
+            payload: payload,
+            vaultId: cache.vaultId,
+            recordId: recId,
+            revisionId: revId
+        )
+        let b64 = sealed.base64EncodedString()
+        let client = EvnodeSyncClient(baseURL: cache.serverURL, token: token)
+        let seq = try await client.append(record: recId, revision: revId, envelopeBase64: b64)
+
+        var updated = cache
+        updated.lastSeq = max(updated.lastSeq, seq)
+        updated.envelopes[recId] = CachedEnvelope(seq: seq, record: recId, revision: revId, envelope: b64)
+        try VaultCache.save(updated)
+        cache = updated
+        entries = VaultCache.decryptEntries(state: updated, keyData: key)
+        statusMessage = "“\(cleanTitle)” evnode'a şifreli gönderildi (seq #\(seq))"
+    }
 }
 
 struct RootView: View {
@@ -177,6 +221,7 @@ struct VaultListView: View {
     @ObservedObject var model: VaultViewModel
     @Binding var showPairing: Bool
     @State private var query = ""
+    @State private var showAdd = false
 
     private var filtered: [VaultEntry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -209,12 +254,97 @@ struct VaultListView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Eşleştir") { showPairing = true }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showAdd = true
+                    } label: {
+                        Label("Yeni kayıt", systemImage: "plus")
+                    }
                     Button {
                         model.lock()
                     } label: {
                         Label("Kilitle", systemImage: "lock.fill")
                     }
+                }
+            }
+            .sheet(isPresented: $showAdd) {
+                AddEntryView(model: model)
+            }
+        }
+    }
+}
+
+struct AddEntryView: View {
+    @ObservedObject var model: VaultViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title = ""
+    @State private var username = ""
+    @State private var url = "https://"
+    @State private var password = ""
+    @State private var notes = ""
+    @State private var errorMsg = ""
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Kayıt bilgileri") {
+                    TextField("Başlık (ör. GitHub)", text: $title)
+                    TextField("Kullanıcı adı / e-posta", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Site adresi (https://…)", text: $url)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    HStack {
+                        SecureField("Parola", text: $password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button {
+                            password = RecordV1.generatePassword(length: 20)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Güçlü parola üret")
+                    }
+                    TextField("Notlar (isteğe bağlı)", text: $notes)
+                }
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg).foregroundStyle(.red).font(.caption)
+                    }
+                }
+
+                Section {
+                    Button(busy ? "Şifrelenip gönderiliyor…" : "Kaydet ve evnode'a gönder") {
+                        busy = true
+                        errorMsg = ""
+                        Task {
+                            do {
+                                try await model.addAndPushEntry(
+                                    title: title,
+                                    username: username,
+                                    url: url == "https://" ? "" : url,
+                                    password: password,
+                                    notes: notes
+                                )
+                                dismiss()
+                            } catch {
+                                errorMsg = error.localizedDescription
+                            }
+                            busy = false
+                        }
+                    }
+                    .disabled(busy || title.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                }
+            }
+            .navigationTitle("Yeni kayıt")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Vazgeç") { dismiss() }
                 }
             }
         }

@@ -38,7 +38,7 @@ class BiometricUnlockTests(unittest.TestCase):
 
         with patch("biometric_unlock.shutil.which", return_value="/usr/bin/fprintd-verify"), \
              patch("biometric_unlock.subprocess.Popen", return_value=fake_proc):
-            ok, msg = bio.verify_fingerprint(on_status=statuses.append)
+            ok, msg = bio.verify_fingerprint(on_status=statuses.append, use_dbus=False)
             self.assertTrue(ok)
             self.assertEqual(msg, "Parmak izi doğrulandı.")
             self.assertTrue(any("Tekrar dene" in s for s in statuses))
@@ -49,7 +49,7 @@ class BiometricUnlockTests(unittest.TestCase):
         fake_fail.wait.return_value = 1
         with patch("biometric_unlock.shutil.which", return_value="/usr/bin/fprintd-verify"), \
              patch("biometric_unlock.subprocess.Popen", return_value=fake_fail):
-            ok, msg = bio.verify_fingerprint()
+            ok, msg = bio.verify_fingerprint(use_dbus=False)
             self.assertFalse(ok)
             self.assertEqual(msg, "Parmak izi eşleşmedi.")
 
@@ -62,7 +62,7 @@ class BiometricUnlockTests(unittest.TestCase):
         fake_proc.wait.return_value = -15
         with patch("biometric_unlock.shutil.which", return_value="/usr/bin/fprintd-verify"), \
              patch("biometric_unlock.subprocess.Popen", return_value=fake_proc):
-            ok, msg = bio.verify_fingerprint(cancel_event=cancel)
+            ok, msg = bio.verify_fingerprint(cancel_event=cancel, use_dbus=False)
             self.assertFalse(ok)
             self.assertIn("iptal", msg)
 

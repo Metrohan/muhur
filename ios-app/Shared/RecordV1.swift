@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 /// Byte-compatible with Python `record_v1.py` and `RECORD-V1.md`.
 /// Envelope layout: 12-byte nonce || ciphertext || 16-byte GCM tag.
@@ -132,5 +133,49 @@ public enum RecordV1 {
         } catch {
             throw RecordV1Error.decryptFailed
         }
+    }
+
+    public static func sha256Hex32(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func recordId(for entry: VaultEntry) -> String {
+        let stable = (entry.uuid?.isEmpty == false ? entry.uuid! : "\(entry.group)\0\(entry.title)")
+        return sha256Hex32(Data("record:\(stable)".utf8))
+    }
+
+    public static func encodeEntry(_ entry: VaultEntry) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(entry)
+    }
+
+    public static func generatePassword(length: Int = 20) -> String {
+        let len = max(12, min(64, length))
+        let pools = [
+            Array("abcdefghijklmnopqrstuvwxyz"),
+            Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+            Array("0123456789"),
+            Array("!@#$%^&*-_=+?"),
+        ]
+        let all = pools.flatMap { $0 }
+        func randInt(_ upper: Int) -> Int {
+            var val: UInt32 = 0
+            let limit = (UInt32.max / UInt32(upper)) * UInt32(upper)
+            repeat {
+                _ = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt32>.size, &val)
+            } while val >= limit
+            return Int(val % UInt32(upper))
+        }
+        var chars = pools.map { $0[randInt($0.count)] }
+        while chars.count < len {
+            chars.append(all[randInt(all.count)])
+        }
+        for i in stride(from: chars.count - 1, through: 1, by: -1) {
+            let j = randInt(i + 1)
+            chars.swapAt(i, j)
+        }
+        return String(chars)
     }
 }

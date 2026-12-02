@@ -20,6 +20,12 @@ from biometric_unlock import (  # noqa: E402
     store_vault_secret,
     verify_fingerprint,
 )
+from fast_cache import (  # noqa: E402
+    get_or_create_cache_key,
+    load_fast_cache,
+    lookup_cache_key,
+    save_fast_cache,
+)
 
 from kdbx_sync import (  # noqa: E402
     ChangeStatus,
@@ -248,8 +254,14 @@ def _avatar_meta(title: str) -> tuple[str, str]:
     return initials, f"av-{bucket}"
 
 
-def _open_with_snapshot(path: Path, password: str, key_file: Path | None):
+def _open_with_snapshot(path: Path, password: str, key_file: Path | None, use_fast_cache: bool = False):
     snap = snapshot_file(path)
+    if use_fast_cache:
+        cache_key = lookup_cache_key(path)
+        if cache_key is not None:
+            cached = load_fast_cache(path, snap.sha256, cache_key)
+            if cached is not None:
+                return cached, snap
     entries = read_database(path, password, key_file)
     return entries, snap
 
@@ -487,7 +499,9 @@ class VaultWindow(Adw.ApplicationWindow):
                 kf = Path(self.prefs.last_key_file) if self.prefs.last_key_file else None
                 if kf and not kf.exists():
                     kf = None
-                self._unlock_async(vault, secret, kf, is_reload=False, remember_biometric=True)
+                self._unlock_async(
+                    vault, secret, kf, is_reload=False, remember_biometric=True, use_fast_cache=True
+                )
                 return False
 
             GLib.idle_add(on_ui)
@@ -878,11 +892,12 @@ class VaultWindow(Adw.ApplicationWindow):
         key_file: Path | None,
         is_reload: bool = False,
         remember_biometric: bool | None = None,
+        use_fast_cache: bool = False,
     ):
         previous_entries = list(self.entries) if is_reload else []
         self._busy = True
         self._show_toast("Kasa açılıyor…", timeout=2)
-        future = self.executor.submit(_open_with_snapshot, path, password, key_file)
+        future = self.executor.submit(_open_with_snapshot, path, password, key_file, use_fast_cache)
 
         def on_done(_fut):
             GLib.idle_add(
@@ -937,6 +952,7 @@ class VaultWindow(Adw.ApplicationWindow):
             elif not remember_biometric:
                 clear_vault_secret(self.source)
         self.prefs.save()
+        self._refresh_fast_cache()
 
         self.sidebar_title.set_title(path.stem)
         self.sidebar_title.set_subtitle(f"{len(entries)} kayıt")
@@ -960,6 +976,15 @@ class VaultWindow(Adw.ApplicationWindow):
             if self.prefs.auto_sync_evnode and password:
                 self._background_evnode_sync(list(entries), password)
         return False
+
+    def _refresh_fast_cache(self):
+        if not self.prefs.biometric_enabled or not self.source or not self.snapshot:
+            return
+        try:
+            cache_key = get_or_create_cache_key(self.source)
+            save_fast_cache(self.source, self.snapshot.sha256, self.entries, cache_key)
+        except Exception:
+            pass
 
     def _background_evnode_sync(self, entries: list[Entry], master_pw: str):
         cfg = SyncConfig.load()
@@ -1420,6 +1445,7 @@ class VaultWindow(Adw.ApplicationWindow):
         self.snapshot = new_snap
         self.sidebar_title.set_subtitle(f"{len(entries)} kayıt")
         self._set_sync_ok()
+        self._refresh_fast_cache()
         self._refresh_group_chips()
         self._refresh_list(select_title=entry.title)
         self._show_toast(f"“{entry.title}” güvenli biçimde kaydedildi")
@@ -1619,6 +1645,7 @@ class VaultWindow(Adw.ApplicationWindow):
         self.snapshot = new_snap
         self.sidebar_title.set_subtitle(f"{len(entries)} kayıt")
         self._set_sync_ok()
+        self._refresh_fast_cache()
         self._refresh_group_chips()
         self._refresh_list(select_title=updated.title)
         self._show_toast(f"“{updated.title}” güncellendi")
@@ -1717,6 +1744,7 @@ class VaultWindow(Adw.ApplicationWindow):
         self.snapshot = new_snap
         self.sidebar_title.set_subtitle(f"{len(entries)} kayıt")
         self._set_sync_ok()
+        self._refresh_fast_cache()
         self._refresh_group_chips()
         self._refresh_list()
         self._show_toast(f"“{title}” silindi")

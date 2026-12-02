@@ -16,6 +16,12 @@ from biometric_unlock import (
     lookup_vault_secret,
     verify_fingerprint,
 )
+from fast_cache import (
+    get_or_create_cache_key,
+    load_fast_cache,
+    lookup_cache_key,
+    save_fast_cache,
+)
 from kdbx_sync import KdbxConflictError, safe_add_in_place, snapshot_file
 from keepass_reader import Entry, generate_password, read_database
 
@@ -129,10 +135,28 @@ class BridgeState:
         key_file = Path(prefs.last_key_file) if prefs.last_key_file else None
         if key_file and not key_file.exists():
             key_file = None
+
+        entries = None
+        snap = None
         try:
-            entries = self.db_reader(vault_path, secret, key_file)
-        except (ValueError, OSError) as error:
-            return False, str(error)
+            snap = self.db_snapshot(vault_path)
+            if hasattr(snap, "sha256"):
+                cache_key = lookup_cache_key(vault_path)
+                if cache_key is not None:
+                    entries = load_fast_cache(vault_path, snap.sha256, cache_key)
+        except Exception:
+            snap = None
+
+        if entries is None:
+            try:
+                entries = self.db_reader(vault_path, secret, key_file)
+            except (ValueError, OSError) as error:
+                return False, str(error)
+            if snap is not None and hasattr(snap, "sha256"):
+                try:
+                    save_fast_cache(vault_path, snap.sha256, entries, get_or_create_cache_key(vault_path))
+                except Exception:
+                    pass
 
         with self._lock:
             self._entries = entries
@@ -220,11 +244,17 @@ class BridgeState:
         )
         try:
             snap = self.db_snapshot(vault_path)
-            entries, _new_snap = self.db_adder(vault_path, snap, master_pw, key_file, entry)
+            entries, new_snap = self.db_adder(vault_path, snap, master_pw, key_file, entry)
         except KdbxConflictError as conflict:
             return 409, {"error": str(conflict)}
         except (ValueError, OSError) as error:
             return 400, {"error": str(error)}
+
+        if hasattr(new_snap, "sha256"):
+            try:
+                save_fast_cache(vault_path, new_snap.sha256, entries, get_or_create_cache_key(vault_path))
+            except Exception:
+                pass
 
         with self._lock:
             self._entries = entries

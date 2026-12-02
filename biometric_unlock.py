@@ -97,11 +97,16 @@ def lookup_vault_secret(vault_path: Path) -> str | None:
 
 
 def clear_vault_secret(vault_path: Path) -> None:
-    """Remove stored vault master password from GNOME Keyring."""
+    """Remove stored vault master password and fast cache key from GNOME Keyring."""
     resolved = str(vault_path.resolve())
     try:
         Secret.password_clear_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)
     except GLib.Error:
+        pass
+    try:
+        from fast_cache import clear_fast_cache
+        clear_fast_cache(vault_path)
+    except Exception:
         pass
 
 
@@ -165,12 +170,154 @@ _STATUS_MESSAGES = {
 }
 
 
+def _verify_fingerprint_dbus(
+    timeout_sec: float = 20.0,
+    on_status: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[bool, str] | None:
+    """Direct D-Bus fprintd verification (no subprocess fork overhead, instant release)."""
+    username = getpass.getuser()
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        dev_res = bus.call_sync(
+            "net.reactivated.Fprint",
+            "/net/reactivated/Fprint/Manager",
+            "net.reactivated.Fprint.Manager",
+            "GetDefaultDevice",
+            None,
+            GLib.VariantType("(o)"),
+            Gio.DBusCallFlags.NONE,
+            1500,
+            None,
+        )
+        device_path = dev_res.unpack()[0]
+    except Exception:
+        return None  # Fallback to CLI if D-Bus unavailable
+
+    ctx = GLib.MainContext.new()
+    ctx.push_thread_default()
+    loop = GLib.MainLoop.new(ctx, False)
+    result = {"matched": False, "msg": "Parmak izi doğrulanamadı.", "done": False}
+    claimed = False
+    sub_id = 0
+
+    def finish(matched: bool, msg: str):
+        if not result["done"]:
+            result["matched"] = matched
+            result["msg"] = msg
+            result["done"] = True
+            loop.quit()
+
+    def on_signal(_conn, _sender, _path, _iface, _signal, params):
+        status_str, done = params.unpack()
+        msg = _STATUS_MESSAGES.get(status_str, "Parmak izi doğrulanamadı.")
+        if on_status:
+            on_status(msg)
+        if status_str == "verify-match":
+            finish(True, "Parmak izi doğrulandı.")
+        elif done:
+            finish(False, msg)
+
+    try:
+        sub_id = bus.signal_subscribe(
+            "net.reactivated.Fprint",
+            "net.reactivated.Fprint.Device",
+            "VerifyStatus",
+            device_path,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            on_signal,
+        )
+        bus.call_sync(
+            "net.reactivated.Fprint",
+            device_path,
+            "net.reactivated.Fprint.Device",
+            "Claim",
+            GLib.Variant("(s)", (username,)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        claimed = True
+        bus.call_sync(
+            "net.reactivated.Fprint",
+            device_path,
+            "net.reactivated.Fprint.Device",
+            "VerifyStart",
+            GLib.Variant("(s)", ("any",)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        if on_status:
+            on_status("Parmağını sensöre dokundur…")
+
+        timeout_src = GLib.timeout_source_new(int(timeout_sec * 1000))
+        timeout_src.set_callback(lambda *_: (finish(False, "Parmak izi zaman aşımına uğradı."), False)[1])
+        timeout_src.attach(ctx)
+
+        cancel_src = None
+        if cancel_event is not None:
+            cancel_src = GLib.timeout_source_new(50)
+            def check_cancel(*_):
+                if cancel_event.is_set():
+                    finish(False, "Parmak izi doğrulaması iptal edildi.")
+                    return False
+                return not result["done"]
+            cancel_src.set_callback(check_cancel)
+            cancel_src.attach(ctx)
+
+        loop.run()
+        timeout_src.destroy()
+        if cancel_src is not None:
+            cancel_src.destroy()
+    except Exception:
+        return None
+    finally:
+        if sub_id:
+            try:
+                bus.signal_unsubscribe(sub_id)
+            except Exception:
+                pass
+        if claimed:
+            for method in ("VerifyStop", "Release"):
+                try:
+                    bus.call_sync(
+                        "net.reactivated.Fprint",
+                        device_path,
+                        "net.reactivated.Fprint.Device",
+                        method,
+                        None,
+                        None,
+                        Gio.DBusCallFlags.NONE,
+                        1000,
+                        None,
+                    )
+                except Exception:
+                    pass
+        ctx.pop_thread_default()
+
+    return result["matched"], result["msg"]
+
+
 def verify_fingerprint(
     timeout_sec: float = 20.0,
     on_status: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
+    use_dbus: bool = True,
 ) -> tuple[bool, str]:
-    """Run fprintd-verify with live status callbacks and clean cancellation."""
+    """Verify fingerprint via direct D-Bus (fast), falling back to fprintd-verify."""
+    if use_dbus:
+        dbus_result = _verify_fingerprint_dbus(
+            timeout_sec=timeout_sec,
+            on_status=on_status,
+            cancel_event=cancel_event,
+        )
+        if dbus_result is not None:
+            return dbus_result
+
     executable = shutil.which("fprintd-verify")
     if not executable:
         return False, "fprintd-verify kurulu değil."

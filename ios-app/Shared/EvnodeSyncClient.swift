@@ -46,6 +46,21 @@ public final class EvnodeSyncClient: Sendable {
         return resp.token
     }
 
+    public func append(record: String, revision: String, envelopeBase64: String) async throws -> Int64 {
+        struct AppendReq: Encodable {
+            let record: String
+            let revision: String
+            let envelope: String
+        }
+        struct AppendResp: Decodable { let seq: Int64 }
+        let resp: AppendResp = try await post(
+            path: "/v1/append",
+            body: AppendReq(record: record, revision: revision, envelope: envelopeBase64),
+            auth: true
+        )
+        return resp.seq
+    }
+
     public func pullAll(into state: inout CachedVaultState) async throws -> Int {
         struct PullReq: Encodable { let after: Int64 }
         var cursor: Int64 = 0
