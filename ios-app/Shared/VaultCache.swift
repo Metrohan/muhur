@@ -16,7 +16,7 @@ public struct CachedVaultState: Codable, Sendable {
     public var envelopes: [String: CachedEnvelope] // record_id -> latest encrypted envelope
 
     public static let empty = CachedVaultState(
-        serverURL: "http://100.68.244.159:8732",
+        serverURL: "https://muhur-sync.example.workers.dev",
         vaultId: "",
         lastSeq: 0,
         envelopes: [:]

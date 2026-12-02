@@ -57,8 +57,29 @@ jobs:
           name: Muhur-sideload-ipa
           path: ios-app/build/Muhur-sideload.ipa
 
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pip pyinstaller cryptography pynacl pillow
+      - name: Generate Windows ICO and bundle
+        run: |
+          python -c "from PIL import Image; img = Image.open('assets/muhur-icon-rounded-256.png'); img.save('windows/muhur.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          pyinstaller --noconfirm --clean --onedir --noconsole --paths muhur --name Muhur --icon windows/muhur.ico windows_app.py
+          choco install innosetup -y --no-progress
+          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" windows\muhur.iss
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Muhur-Windows-Setup
+          path: dist/windows/Muhur-Setup.exe
+
   publish-release:
-    needs: [build-extensions, build-ios]
+    needs: [build-extensions, build-ios, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

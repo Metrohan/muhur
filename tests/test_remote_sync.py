@@ -19,7 +19,7 @@ from remote_sync import (
     entry_revision_id,
 )
 
-BINARY = Path(__file__).resolve().parent / "server-rust" / "target" / "x86_64-unknown-linux-musl" / "release" / "parola-sync"
+BINARY = Path(__file__).resolve().parent.parent / "server-rust" / "target" / "x86_64-unknown-linux-musl" / "release" / "parola-sync"
 
 
 def _free_port() -> int:

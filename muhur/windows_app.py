@@ -1,0 +1,1053 @@
+"""Cross-platform (Windows-first) Mühür desktop app + Chrome/Edge/Zen autofill bridge.
+
+Runs a loopback-only HTTP server on 127.0.0.1:8733 providing:
+1. Full /v1/* browser extension autofill bridge (Chrome, Edge, Brave, Zen/Firefox).
+2. Dark emerald local web app UI opened in Edge/Chrome --app mode (no GTK/KeePassXC needed).
+3. Direct E2EE sync (`record_v1` AES-256-GCM + Argon2id) with Cloudflare Workers / server-rust.
+"""
+
+from __future__ import annotations
+
+from base64 import b64decode, b64encode
+from dataclasses import dataclass
+from hashlib import sha256
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
+import uuid
+import webbrowser
+
+from keepass_reader import Entry, generate_password
+from qr_code import build_pairing_uri, render_qr_png
+from record_v1 import open_record, seal
+from remote_sync import (
+    RemoteSyncClient,
+    SyncError,
+    decode_entry_payload,
+    derive_sync_key,
+    entry_payload_bytes,
+    entry_record_id,
+    entry_revision_id,
+    entry_tombstone_bytes,
+)
+from security_audit import audit_entries
+from totp import extract_totp_uri, merge_totp_into_notes, strip_totp_from_notes, totp_for_notes
+
+APP_VERSION = "0.3.1"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8733
+AUTO_LOCK_SECONDS = 600
+GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Metrohan/muhur/releases/latest"
+
+_TWO_LEVEL_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk",
+    "com.tr", "org.tr", "net.tr", "gov.tr", "edu.tr", "gen.tr", "biz.tr",
+    "com.au", "net.au", "org.au", "co.jp", "com.br", "co.in", "co.kr",
+})
+
+
+def app_data_dir() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home())
+        d = base / "Muhur"
+    else:
+        d = Path.home() / ".config" / "muhur-desktop"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _normalize_https_origin(url: str) -> str | None:
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        first_seg = raw.split("/", 1)[0]
+        if ":" in first_seg:
+            return None
+        raw = "https://" + raw
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None or port == 443:
+        return f"https://{host}"
+    return f"https://{host}:{port}"
+
+
+def _registrable_domain(host: str) -> str | None:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or h == "localhost" or ":" in h:
+        return None
+    parts = h.split(".")
+    if len(parts) < 2 or all(p.isdigit() for p in parts):
+        return None
+    if len(parts) >= 3 and ".".join(parts[-2:]) in _TWO_LEVEL_SUFFIXES:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def _origin_match_kind(page_origin: str, entry_url: str) -> str | None:
+    p = _normalize_https_origin(page_origin)
+    e = _normalize_https_origin(entry_url)
+    if not p or not e:
+        return None
+    if p == e:
+        return "exact"
+    pp, ep = urlparse(p), urlparse(e)
+    if (pp.port or 443) != (ep.port or 443):
+        return None
+    pd, ed = _registrable_domain(pp.hostname or ""), _registrable_domain(ep.hostname or "")
+    return "subdomain" if (pd and ed and pd == ed) else None
+
+
+def _extension_origin_allowed(origin: str | None) -> bool:
+    if not origin:
+        return True
+    return origin.startswith(("moz-extension://", "chrome-extension://"))
+
+
+class WindowsVaultState:
+    """In-memory unlocked vault + encrypted-only on-disk envelope cache."""
+
+    def __init__(self, data_dir: Path | None = None):
+        self.data_dir = data_dir or app_data_dir()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.cfg_path = self.data_dir / "config.json"
+        self.env_path = self.data_dir / "envelopes.json"
+        self.tok_path = self.data_dir / "device.token"
+        self.bridge_tok_path = self.data_dir / "bridge.token"
+
+        self.bridge_token = self._load_or_create_bridge_token()
+        self.ui_session_token = secrets.token_urlsafe(32)
+        self.launch_nonce = secrets.token_urlsafe(24)
+
+        self._lock = threading.Lock()
+        self._key: bytes | None = None
+        self._entries: list[Entry] = []
+        self._envelopes: dict[str, dict] = {}
+        self._unlocked_at: float = 0.0
+        self.server_url: str = ""
+        self.vault_id: str = ""
+        self.last_seq: int = 0
+        self._load_disk()
+
+    def _load_or_create_bridge_token(self) -> str:
+        if self.bridge_tok_path.exists():
+            tok = self.bridge_tok_path.read_text(encoding="utf-8").strip()
+            if len(tok) >= 32:
+                return tok
+        tok = secrets.token_urlsafe(32)
+        self.bridge_tok_path.write_text(tok + "\n", encoding="utf-8")
+        return tok
+
+    def _load_disk(self) -> None:
+        if self.cfg_path.exists():
+            try:
+                raw = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+                self.server_url = str(raw.get("server_url") or "").strip().rstrip("/")
+                self.vault_id = str(raw.get("vault_id") or "").strip().lower()
+                self.last_seq = int(raw.get("last_seq") or 0)
+            except Exception:
+                pass
+        if not self.vault_id:
+            self.vault_id = secrets.token_hex(16)
+            self._save_config()
+        if self.env_path.exists():
+            try:
+                raw_env = json.loads(self.env_path.read_text(encoding="utf-8"))
+                if isinstance(raw_env, dict):
+                    self._envelopes = raw_env
+            except Exception:
+                self._envelopes = {}
+
+    def _save_config(self) -> None:
+        payload = json.dumps(
+            {
+                "server_url": self.server_url,
+                "vault_id": self.vault_id,
+                "last_seq": self.last_seq,
+            },
+            indent=2,
+        )
+        self.cfg_path.write_text(payload, encoding="utf-8")
+
+    def _save_envelopes(self) -> None:
+        tmp = self.env_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._envelopes), encoding="utf-8")
+        os.replace(tmp, self.env_path)
+
+    def read_device_token(self) -> str:
+        if not self.tok_path.exists():
+            return ""
+        return self.tok_path.read_text(encoding="utf-8").strip()
+
+    def write_device_token(self, token: str) -> None:
+        self.tok_path.write_text(token.strip() + "\n", encoding="utf-8")
+
+    def _expire_if_needed(self) -> None:
+        if self._key is not None and (time.monotonic() - self._unlocked_at) > AUTO_LOCK_SECONDS:
+            self._key = None
+            self._entries = []
+            self._unlocked_at = 0.0
+
+    def is_unlocked(self) -> bool:
+        with self._lock:
+            self._expire_if_needed()
+            return self._key is not None
+
+    def lock(self) -> None:
+        with self._lock:
+            self._key = None
+            self._entries = []
+            self._unlocked_at = 0.0
+
+    def _decrypt_all_locked(self, key: bytes) -> tuple[list[Entry], int]:
+        out: list[Entry] = []
+        failed = 0
+        for rec_id, item in self._envelopes.items():
+            try:
+                env = b64decode(item["envelope"])
+                raw = open_record(key, env, self.vault_id, item["record"], item["revision"])
+                obj = json.loads(raw.decode("utf-8"))
+                if isinstance(obj, dict) and obj.get("deleted") is True:
+                    continue
+                out.append(decode_entry_payload(raw))
+            except Exception:
+                failed += 1
+        out.sort(key=lambda e: e.title.casefold())
+        return out, failed
+
+    def unlock(self, master_password: str, server_url: str = "", vault_id: str = "", device_token: str = "") -> dict:
+        if not master_password:
+            raise ValueError("Ana parola gerekli.")
+        with self._lock:
+            if server_url.strip():
+                self.server_url = server_url.strip().rstrip("/")
+            if vault_id.strip():
+                vid = vault_id.strip().lower()
+                if len(vid) != 32:
+                    raise ValueError("vault_id 32 hex karakter olmalı.")
+                self.vault_id = vid
+            if device_token.strip():
+                self.write_device_token(device_token.strip())
+            self._save_config()
+
+            key = derive_sync_key(master_password, self.vault_id)
+            entries, failed = self._decrypt_all_locked(key)
+            if self._envelopes and not entries and failed > 0:
+                raise ValueError("Ana parola yanlış veya kayıtlar açılamadı.")
+            self._key = key
+            self._entries = entries
+            self._unlocked_at = time.monotonic()
+
+        sync_msg = ""
+        if self.server_url and self.read_device_token():
+            try:
+                pulled = self.sync_now()
+                sync_msg = f" · Senkron tamamlandı ({pulled} kayıt)"
+            except Exception as err:
+                sync_msg = f" · Çevrimdışı ({err})"
+        return {"ok": True, "count": len(self._entries), "message": f"Kasa açıldı{sync_msg}"}
+
+    def sync_now(self) -> int:
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                raise ValueError("Kasa kilitli.")
+            key = self._key
+            url = self.server_url
+            vid = self.vault_id
+            cur_envelopes = dict(self._envelopes)
+        tok = self.read_device_token()
+        if not url or not tok:
+            raise ValueError("Sunucu adresi ve cihaz belirteci ayarlanmadı.")
+
+        client = RemoteSyncClient(url, tok, timeout=10.0)
+        # 1. Push any local envelopes not yet on server (seq == 0)
+        for rec_id, item in list(cur_envelopes.items()):
+            if int(item.get("seq") or 0) == 0:
+                _, data = client._request(
+                    "POST",
+                    "/v1/append",
+                    body={
+                        "record": item["record"],
+                        "revision": item["revision"],
+                        "envelope": item["envelope"],
+                    },
+                    auth=True,
+                )
+                item["seq"] = int((data or {}).get("seq") or 0)
+                cur_envelopes[rec_id] = item
+
+        # 2. Pull all newer revisions
+        cursor = 0
+        while True:
+            _, batch = client._request("POST", "/v1/pull", body={"after": cursor}, auth=True)
+            if not batch:
+                break
+            for item in batch:
+                seq = int(item["seq"])
+                cursor = max(cursor, seq)
+                cur_envelopes[item["record"]] = {
+                    "seq": seq,
+                    "record": item["record"],
+                    "revision": item["revision"],
+                    "envelope": item["envelope"],
+                }
+            if len(batch) < 16:
+                break
+
+        with self._lock:
+            self._envelopes = cur_envelopes
+            self.last_seq = max(self.last_seq, cursor)
+            self._save_envelopes()
+            self._save_config()
+            entries, _ = self._decrypt_all_locked(key)
+            self._entries = entries
+            self._unlocked_at = time.monotonic()
+            return len(entries)
+
+    def upsert_entry(
+        self,
+        title: str,
+        username: str,
+        url: str,
+        password: str,
+        notes: str = "",
+        totp_raw: str = "",
+        existing_uuid: str = "",
+    ) -> Entry:
+        clean_title = (title or "").strip()
+        if not clean_title or not password:
+            raise ValueError("Başlık ve parola boş olamaz.")
+        merged_notes = merge_totp_into_notes(notes, totp_raw, title=clean_title, username=username)
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                raise ValueError("Kasa kilitli.")
+            key = self._key
+            entry_uuid = existing_uuid.strip() or uuid.uuid4().hex
+            entry = Entry(
+                title=clean_title,
+                group="Passwords",
+                username=(username or "").strip(),
+                url=(url or "").strip(),
+                password=password,
+                notes=merged_notes,
+                uuid=entry_uuid,
+            )
+            payload = entry_payload_bytes(entry)
+            rec_id = entry_record_id(entry)
+            rev_id = entry_revision_id(payload)
+            b64 = b64encode(seal(key, payload, self.vault_id, rec_id, rev_id)).decode("ascii")
+            self._envelopes[rec_id] = {"seq": 0, "record": rec_id, "revision": rev_id, "envelope": b64}
+            self._save_envelopes()
+            self._entries, _ = self._decrypt_all_locked(key)
+            self._unlocked_at = time.monotonic()
+        if self.server_url and self.read_device_token():
+            try:
+                self.sync_now()
+            except Exception:
+                pass
+        return entry
+
+    def delete_entry(self, target_uuid: str) -> None:
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                raise ValueError("Kasa kilitli.")
+            key = self._key
+            match = next((e for e in self._entries if e.uuid == target_uuid), None)
+            if match is None:
+                raise ValueError("Kayıt bulunamadı.")
+            payload = entry_tombstone_bytes(match)
+            rec_id = entry_record_id(match)
+            rev_id = entry_revision_id(payload)
+            b64 = b64encode(seal(key, payload, self.vault_id, rec_id, rev_id)).decode("ascii")
+            self._envelopes[rec_id] = {"seq": 0, "record": rec_id, "revision": rev_id, "envelope": b64}
+            self._save_envelopes()
+            self._entries, _ = self._decrypt_all_locked(key)
+            self._unlocked_at = time.monotonic()
+        if self.server_url and self.read_device_token():
+            try:
+                self.sync_now()
+            except Exception:
+                pass
+
+    def make_pairing_qr_png(self) -> bytes:
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                raise ValueError("Önce kasayı aç.")
+            key_hex = self._key.hex()
+            url = self.server_url
+            vid = self.vault_id
+        tok = self.read_device_token()
+        if not url or not tok:
+            raise ValueError("QR üretmek için sunucu ve cihaz belirteci gerekli.")
+        code = RemoteSyncClient(url, tok, timeout=10.0).create_pairing_code()
+        uri = build_pairing_uri(url, code, vid, key_hex)
+        return render_qr_png(uri, scale=5, border=4)
+
+    # --- Browser Bridge (/v1/*) ---
+
+    def bridge_status(self) -> dict:
+        with self._lock:
+            self._expire_if_needed()
+            return {
+                "locked": self._key is None,
+                "vault": "Mühür (Windows)",
+                "entry_count": len(self._entries),
+                "fingerprint_available": False,
+                "sensor": "",
+            }
+
+    def bridge_match(self, origin: str) -> tuple[int, dict]:
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                return 423, {"error": "Kasa kilitli. Mühür penceresinden kilidi aç."}
+            norm = _normalize_https_origin(origin)
+            if norm is None:
+                return 400, {"error": "Yalnız HTTPS origin adresleri desteklenir."}
+            self._unlocked_at = time.monotonic()
+            exact, sub = [], []
+            for idx, e in enumerate(self._entries):
+                kind = _origin_match_kind(norm, e.url)
+                if kind is None:
+                    continue
+                item = {
+                    "id": str(idx),
+                    "title": e.title,
+                    "username": e.username,
+                    "url": e.url,
+                    "group": e.group,
+                    "match_type": kind,
+                }
+                (exact if kind == "exact" else sub).append(item)
+            return 200, {"origin": norm, "matches": exact + sub}
+
+    def bridge_credential(self, entry_id: str, origin: str) -> tuple[int, dict]:
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                return 423, {"error": "Kasa kilitli."}
+            norm = _normalize_https_origin(origin)
+            if norm is None:
+                return 400, {"error": "Yalnız HTTPS origin adresleri desteklenir."}
+            try:
+                entry = self._entries[int(entry_id)]
+            except (ValueError, IndexError):
+                return 404, {"error": "Kayıt bulunamadı."}
+            if _origin_match_kind(norm, entry.url) is None:
+                return 403, {"error": "Origin uyuşmazlığı."}
+            self._unlocked_at = time.monotonic()
+            resp = {
+                "origin": norm,
+                "title": entry.title,
+                "username": entry.username,
+                "password": entry.password,
+            }
+            code = totp_for_notes(entry.notes)
+            if code:
+                resp["totp"] = code.code
+                resp["totp_remaining"] = code.remaining
+            return 200, resp
+
+
+UI_HTML = """<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mühür</title>
+<style>
+  :root { --bg:#14171a; --card:#1b2026; --card2:#222830; --em:#10b981; --em2:#34d399; --txt:#f3f6f4; --mut:#9ca3af; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--txt); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 20px; background:#101316; border-bottom:1px solid rgba(255,255,255,.07); gap:10px; flex-wrap:wrap; }
+  .brand { font-weight:800; font-size:17px; color:var(--em2); display:flex; align-items:center; gap:8px; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; }
+  button { border:0; border-radius:999px; padding:8px 14px; font:600 13px inherit; cursor:pointer; background:var(--card2); color:var(--txt); }
+  button.primary { background:var(--em); color:#042016; }
+  button.primary:hover { background:var(--em2); }
+  button.danger { background:#7f1d1d; color:#fecaca; }
+  input, textarea { width:100%; background:#111418; color:var(--txt); border:1px solid rgba(255,255,255,.1); border-radius:10px; padding:9px 12px; font:inherit; }
+  .wrap { max-width:980px; margin:20px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid rgba(255,255,255,.07); border-radius:16px; padding:20px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:320px 1fr; gap:16px; }
+  @media(max-width:740px){ .grid{ grid-template-columns:1fr; } }
+  .list { max-height:66vh; overflow:auto; display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+  .item { text-align:left; padding:10px 12px; border-radius:12px; background:transparent; border:1px solid transparent; display:flex; justify-content:space-between; align-items:center; }
+  .item:hover, .item.active { background:rgba(16,185,129,.14); border-color:rgba(16,185,129,.35); }
+  .sub { font-size:12px; color:var(--mut); }
+  .pill { background:rgba(16,185,129,.18); color:var(--em2); border-radius:999px; padding:2px 8px; font-size:11px; font-weight:700; }
+  .totp { font:700 22px/1 ui-monospace,monospace; color:var(--em2); letter-spacing:2px; }
+  .row { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap; }
+  .field { margin-bottom:10px; }
+  .field label { display:block; font-size:12px; color:var(--mut); margin-bottom:4px; }
+  #toast { position:fixed; bottom:18px; right:18px; background:#0f172a; color:var(--em2); border:1px solid rgba(16,185,129,.45); padding:10px 16px; border-radius:999px; display:none; font-weight:600; }
+  .hidden { display:none !important; }
+  .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.65); display:flex; align-items:center; justify-content:center; padding:16px; z-index:99; }
+  .modal { background:var(--card); border:1px solid rgba(255,255,255,.12); border-radius:18px; padding:20px; width:100%; max-width:440px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Mühür <span class="pill" id="ver-pill">v""" + APP_VERSION + """</span></div>
+  <div class="bar hidden" id="top-actions">
+    <button onclick="openAdd()">+ Yeni Kayıt</button>
+    <button onclick="doSync()">Senkronize Et</button>
+    <button onclick="showQR()">iPhone QR</button>
+    <button onclick="showAudit()">Güvenlik</button>
+    <button onclick="copyBridgeToken()">Eklenti Belirteci</button>
+    <button onclick="checkUpdate()">Güncelleme</button>
+    <button class="danger" onclick="doLock()">Kilitle</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="lock-view" class="card" style="max-width:460px;margin:40px auto;">
+    <h2 style="margin-top:0">Kasa Kilidini Aç</h2>
+    <p class="sub">Verilerin cihazda AES-256-GCM ile şifrelenir. İlk kullanımda Cloudflare Workers adresini ve cihaz belirtecini girebilirsin.</p>
+    <div class="field"><label>Ana Parola</label><input id="l-pw" type="password" placeholder="Ana parolan" onkeydown="if(event.key==='Enter')doUnlock()"></div>
+    <details style="margin:12px 0">
+      <summary style="cursor:pointer;color:var(--em2);font-size:13px">Sunucu & Cihaz Ayarları (Cloudflare / self-host)</summary>
+      <div style="margin-top:10px">
+        <div class="field"><label>Sunucu Adresi (https://...workers.dev)</label><input id="l-url" placeholder="https://muhur-sync....workers.dev"></div>
+        <div class="field"><label>Cihaz Belirteci (43 karakter)</label><input id="l-tok" type="password" placeholder="İsteğe bağlı (zaten kayıtlıysa boş bırak)"></div>
+        <div class="field"><label>vault_id (32 hex)</label><input id="l-vid" placeholder="Otomatik üretilir veya mevcut kasanınkini gir"></div>
+      </div>
+    </details>
+    <button class="primary" style="width:100%" onclick="doUnlock()">Kilidi Aç</button>
+  </div>
+
+  <div id="app-view" class="grid hidden">
+    <div class="card">
+      <input id="q" placeholder="Başlık, kullanıcı, site ara…" oninput="renderList()">
+      <div id="list" class="list"></div>
+    </div>
+    <div class="card" id="detail">
+      <p class="sub">Bir kayıt seç veya yeni kayıt ekle.</p>
+    </div>
+  </div>
+</div>
+
+<div id="modal" class="modal-bg hidden" onclick="if(event.target===this)closeModal()">
+  <div class="modal" id="modal-body"></div>
+</div>
+<div id="toast"></div>
+
+<script>
+let entries = [];
+let selectedId = null;
+let totpTimer = null;
+
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._tm); t._tm = setTimeout(()=>t.style.display='none', 3200);
+}
+async function api(path, body=null){
+  const opts = body===null ? {method:'GET'} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)};
+  const r = await fetch('/api'+path, opts);
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error || 'İşlem başarısız');
+  return d;
+}
+async function init(){
+  const st = await api('/state');
+  document.getElementById('l-url').value = st.server_url || '';
+  document.getElementById('l-vid').value = st.vault_id || '';
+  if(st.unlocked){ showUnlocked(st.entries || []); }
+}
+async function doUnlock(){
+  try {
+    const res = await api('/unlock', {
+      password: document.getElementById('l-pw').value,
+      server_url: document.getElementById('l-url').value,
+      device_token: document.getElementById('l-tok').value,
+      vault_id: document.getElementById('l-vid').value,
+    });
+    document.getElementById('l-pw').value = '';
+    toast(res.message);
+    const st = await api('/state');
+    showUnlocked(st.entries || []);
+  } catch(e){ toast(e.message); }
+}
+function showUnlocked(list){
+  entries = list;
+  document.getElementById('lock-view').classList.add('hidden');
+  document.getElementById('app-view').classList.remove('hidden');
+  document.getElementById('top-actions').classList.remove('hidden');
+  renderList();
+}
+async function doLock(){
+  await api('/lock', {});
+  entries = []; selectedId = null;
+  document.getElementById('app-view').classList.add('hidden');
+  document.getElementById('top-actions').classList.add('hidden');
+  document.getElementById('lock-view').classList.remove('hidden');
+  toast('Kasa kilitlendi');
+}
+async function doSync(){
+  try {
+    const res = await api('/sync', {});
+    entries = res.entries; renderList();
+    toast('Senkronize edildi ('+entries.length+' kayıt)');
+  } catch(e){ toast(e.message); }
+}
+function renderList(){
+  const q = (document.getElementById('q').value||'').toLowerCase().trim();
+  const box = document.getElementById('list');
+  box.innerHTML = '';
+  const filtered = entries.filter(e => !q || (e.title+' '+e.username+' '+e.url).toLowerCase().includes(q));
+  for(const e of filtered){
+    const b = document.createElement('button');
+    b.className = 'item' + (e.uuid===selectedId ? ' active':'');
+    b.innerHTML = `<div><div><strong>${esc(e.title)}</strong></div><div class="sub">${esc(e.username||e.url||'—')}</div></div>${e.has_totp?'<span class="pill">2FA</span>':''}`;
+    b.onclick = ()=>{ selectedId = e.uuid; renderList(); renderDetail(e); };
+    box.appendChild(b);
+  }
+}
+function renderDetail(e){
+  clearInterval(totpTimer);
+  const d = document.getElementById('detail');
+  d.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <h2 style="margin:0">${esc(e.title)}</h2>
+      <div class="row" style="margin:0">
+        <button onclick='openEdit(${JSON.stringify(e.uuid)})'>Düzenle</button>
+        <button class="danger" onclick='doDelete(${JSON.stringify(e.uuid)})'>Sil</button>
+      </div>
+    </div>
+    <div class="field" style="margin-top:14px"><label>Kullanıcı adı</label><div class="row"><code>${esc(e.username||'—')}</code>${e.username?`<button onclick="copyTxt(${JSON.stringify(e.username)},'Kullanıcı adı')">Kopyala</button>`:''}</div></div>
+    <div class="field"><label>Parola</label><div class="row"><button class="primary" onclick="copyTxt(${JSON.stringify(e.password)},'Parola')">Parolayı Kopyala</button></div></div>
+    <div id="totp-box"></div>
+    <div class="field"><label>Site</label><div class="sub">${esc(e.url||'—')}</div></div>
+    ${e.plain_notes?`<div class="field"><label>Notlar</label><div class="sub" style="white-space:pre-wrap">${esc(e.plain_notes)}</div></div>`:''}
+  `;
+  if(e.has_totp){
+    const refreshTotp = async ()=>{
+      try {
+        const t = await api('/totp?uuid='+encodeURIComponent(e.uuid));
+        const tb = document.getElementById('totp-box');
+        if(tb && t.code){
+          tb.innerHTML = `<div class="field"><label>Doğrulama Kodu (2FA · ${t.remaining} sn)</label><div class="row"><span class="totp">${esc(t.formatted)}</span><button onclick="copyTxt('${t.code}','2FA kodu')">Kopyala</button></div></div>`;
+        }
+      } catch {}
+    };
+    refreshTotp();
+    totpTimer = setInterval(refreshTotp, 1000);
+  }
+}
+function copyTxt(val, label){
+  navigator.clipboard.writeText(val).then(()=>toast(label+' kopyalandı'));
+}
+function esc(s){ return String(s||'').replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function openModal(html){ document.getElementById('modal-body').innerHTML = html; document.getElementById('modal').classList.remove('hidden'); }
+function closeModal(){ document.getElementById('modal').classList.add('hidden'); }
+function openAdd(){ openEntryForm(null); }
+function openEdit(id){ const e = entries.find(x=>x.uuid===id); if(e) openEntryForm(e); }
+function openEntryForm(e){
+  openModal(`
+    <h3 style="margin-top:0">${e?'Kaydı Düzenle':'Yeni Kayıt'}</h3>
+    <div class="field"><label>Başlık</label><input id="f-t" value="${esc(e?.title||'')}"></div>
+    <div class="field"><label>Kullanıcı adı</label><input id="f-u" value="${esc(e?.username||'')}"></div>
+    <div class="field"><label>Site (https://...)</label><input id="f-url" value="${esc(e?.url||'')}"></div>
+    <div class="field"><label>Parola</label><div class="row" style="margin:0"><input id="f-p" type="password" value="${esc(e?.password||'')}" style="flex:1"><button onclick="genPw()">Üret</button></div></div>
+    <div class="field"><label>2FA Gizli Anahtar veya otpauth:// (isteğe bağlı)</label><input id="f-totp" value="${esc(e?.totp_uri||'')}"></div>
+    <div class="field"><label>Notlar</label><textarea id="f-n" rows="2">${esc(e?.plain_notes||'')}</textarea></div>
+    <div class="row"><button class="primary" onclick="saveForm('${e?.uuid||''}')">Kaydet</button><button onclick="closeModal()">Vazgeç</button></div>
+  `);
+}
+async function genPw(){ const r = await api('/generate'); document.getElementById('f-p').value = r.password; document.getElementById('f-p').type='text'; }
+async function saveForm(existingUuid){
+  try {
+    const res = await api('/save-entry', {
+      uuid: existingUuid,
+      title: document.getElementById('f-t').value,
+      username: document.getElementById('f-u').value,
+      url: document.getElementById('f-url').value,
+      password: document.getElementById('f-p').value,
+      totp: document.getElementById('f-totp').value,
+      notes: document.getElementById('f-n').value,
+    });
+    entries = res.entries; closeModal(); renderList(); toast('Kaydedildi');
+  } catch(err){ toast(err.message); }
+}
+async function doDelete(id){
+  if(!confirm('Bu kayıt silinsin mi?')) return;
+  const res = await api('/delete-entry', {uuid:id});
+  entries = res.entries; selectedId = null; renderList();
+  document.getElementById('detail').innerHTML = '<p class="sub">Kayıt silindi.</p>';
+  toast('Kayıt silindi');
+}
+async function showQR(){
+  try {
+    const r = await api('/qr');
+    openModal(`<h3 style="margin-top:0">iPhone QR Eşleştirme (5 dk)</h3><div style="text-align:center"><img src="data:image/png;base64,${r.png_b64}" style="max-width:260px;border-radius:12px"></div><p class="sub" style="text-align:center">iPhone'da Mühür → Eşleştir → QR Kod Tara</p><button onclick="closeModal()" style="width:100%">Kapat</button>`);
+  } catch(e){ toast(e.message); }
+}
+async function showAudit(){
+  const r = await api('/audit');
+  openModal(`<h3 style="margin-top:0">Güvenlik Puanı: ${r.score}/100</h3><p class="sub">${r.total} kayıt · ${r.weak_count} zayıf · ${r.reused_groups} tekrarlanan grup · ${r.totp_count} adet 2FA</p><button onclick="closeModal()" style="width:100%">Kapat</button>`);
+}
+async function copyBridgeToken(){
+  const r = await api('/bridge-token');
+  copyTxt(r.token, 'Tarayıcı eklenti belirteci');
+}
+async function checkUpdate(){
+  try {
+    const r = await api('/check-update');
+    if(r.has_update){
+      openModal(`<h3 style="margin-top:0">Yeni Sürüm Var: ${esc(r.latest)}</h3><p class="sub">Mevcut sürüm: v${esc(r.current)}</p><a href="${esc(r.url)}" target="_blank"><button class="primary" style="width:100%">GitHub'dan İndir</button></a>`);
+    } else {
+      toast('Güncelsin (v'+r.current+')');
+    }
+  } catch(e){ toast(e.message); }
+}
+init();
+</script>
+</body>
+</html>
+"""
+
+
+def _serialize_entries(entries: list[Entry]) -> list[dict]:
+    out = []
+    for e in entries:
+        uri = extract_totp_uri(e.notes) or ""
+        out.append({
+            "uuid": e.uuid,
+            "title": e.title,
+            "username": e.username,
+            "url": e.url,
+            "password": e.password,
+            "plain_notes": strip_totp_from_notes(e.notes),
+            "has_totp": bool(uri),
+            "totp_uri": uri,
+        })
+    return out
+
+
+def make_handler(state: WindowsVaultState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def _send_json(self, status: int, payload: dict, cors_origin: str | None = None) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            if cors_origin and _extension_origin_allowed(cors_origin):
+                self.send_header("Access-Control-Allow-Origin", cors_origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict | None:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                return None
+            if length < 0 or length > 262144:
+                return None
+            if length == 0:
+                return {}
+            try:
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                return None
+
+        def _auth_bridge(self) -> bool:
+            origin = self.headers.get("Origin")
+            if not _extension_origin_allowed(origin):
+                self._send_json(403, {"error": "Origin reddedildi."})
+                return False
+            tok = self.headers.get("X-Parola-Token") or ""
+            if not secrets.compare_digest(tok, state.bridge_token):
+                self._send_json(401, {"error": "Geçersiz köprü belirteci."}, origin)
+                return False
+            return True
+
+        def _auth_ui(self) -> bool:
+            cookie_hdr = self.headers.get("Cookie") or ""
+            c = SimpleCookie()
+            c.load(cookie_hdr)
+            morsel = c.get("muhur_sid")
+            if morsel and secrets.compare_digest(morsel.value, state.ui_session_token):
+                return True
+            self._send_json(401, {"error": "Oturum doğrulanamadı."})
+            return False
+
+        def do_OPTIONS(self):
+            origin = self.headers.get("Origin")
+            if not _extension_origin_allowed(origin):
+                self.send_response(403)
+                self.end_headers()
+                return
+            self.send_response(204)
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Parola-Token")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            # Extension bridge GET endpoints
+            if path.startswith("/v1/"):
+                if not self._auth_bridge():
+                    return
+                origin = self.headers.get("Origin")
+                if path == "/v1/status":
+                    self._send_json(200, state.bridge_status(), origin)
+                    return
+                if path == "/v1/generate":
+                    self._send_json(200, {"password": generate_password(20)}, origin)
+                    return
+                self._send_json(404, {"error": "Bulunamadı."}, origin)
+                return
+
+            # Local UI launch with one-time nonce -> HttpOnly session cookie
+            if path == "/launch":
+                qs = parse_qs(parsed.query)
+                if secrets.compare_digest((qs.get("t") or [""])[0], state.launch_nonce):
+                    self.send_response(302)
+                    self.send_header("Set-Cookie", f"muhur_sid={state.ui_session_token}; HttpOnly; SameSite=Strict; Path=/")
+                    self.send_header("Location", "/")
+                    self.end_headers()
+                    return
+                self._send_json(403, {"error": "Geçersiz başlatma anahtarı."})
+                return
+
+            if path == "/":
+                if not self._auth_ui():
+                    return
+                body = UI_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if path.startswith("/api/"):
+                if not self._auth_ui():
+                    return
+                if path == "/api/state":
+                    self._send_json(200, {
+                        "unlocked": state.is_unlocked(),
+                        "server_url": state.server_url,
+                        "vault_id": state.vault_id,
+                        "entries": _serialize_entries(state._entries) if state.is_unlocked() else [],
+                    })
+                    return
+                if path == "/api/generate":
+                    self._send_json(200, {"password": generate_password(20)})
+                    return
+                if path == "/api/bridge-token":
+                    self._send_json(200, {"token": state.bridge_token})
+                    return
+                if path == "/api/totp":
+                    qs = parse_qs(parsed.query)
+                    uid = (qs.get("uuid") or [""])[0]
+                    entry = next((e for e in state._entries if e.uuid == uid), None)
+                    code = totp_for_notes(entry.notes) if entry else None
+                    if not code:
+                        self._send_json(404, {"error": "2FA yok."})
+                        return
+                    self._send_json(200, {"code": code.code, "formatted": code.formatted, "remaining": code.remaining})
+                    return
+                if path == "/api/qr":
+                    try:
+                        png = state.make_pairing_qr_png()
+                        self._send_json(200, {"png_b64": b64encode(png).decode("ascii")})
+                    except Exception as err:
+                        self._send_json(400, {"error": str(err)})
+                    return
+                if path == "/api/audit":
+                    rep = audit_entries(state._entries)
+                    self._send_json(200, {
+                        "score": rep.score,
+                        "total": rep.total,
+                        "weak_count": len(rep.weak),
+                        "reused_groups": len(rep.reused),
+                        "totp_count": rep.totp_count,
+                    })
+                    return
+                if path == "/api/check-update":
+                    try:
+                        req = Request(GITHUB_LATEST_RELEASE_API, headers={"User-Agent": f"Muhur/{APP_VERSION}"})
+                        with urlopen(req, timeout=5.0) as resp:
+                            rel = json.loads(resp.read().decode("utf-8"))
+                        latest = str(rel.get("tag_name") or "").lstrip("v")
+                        url = str(rel.get("html_url") or "https://github.com/Metrohan/muhur/releases")
+                        self._send_json(200, {
+                            "current": APP_VERSION,
+                            "latest": latest or APP_VERSION,
+                            "has_update": bool(latest and latest != APP_VERSION),
+                            "url": url,
+                        })
+                    except Exception as err:
+                        self._send_json(400, {"error": f"Güncelleme kontrol edilemedi: {err}"})
+                    return
+
+            self._send_json(404, {"error": "Bulunamadı."})
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            body = self._read_json()
+            if body is None:
+                self._send_json(400, {"error": "Geçersiz JSON."})
+                return
+
+            if path.startswith("/v1/"):
+                if not self._auth_bridge():
+                    return
+                origin = self.headers.get("Origin")
+                if path == "/v1/lock":
+                    state.lock()
+                    self._send_json(200, {"ok": True, **state.bridge_status()}, origin)
+                    return
+                if path == "/v1/match":
+                    st, pl = state.bridge_match(str(body.get("origin") or ""))
+                    self._send_json(st, pl, origin)
+                    return
+                if path == "/v1/credential":
+                    st, pl = state.bridge_credential(str(body.get("id") or ""), str(body.get("origin") or ""))
+                    self._send_json(st, pl, origin)
+                    return
+                if path == "/v1/save":
+                    try:
+                        e = state.upsert_entry(
+                            str(body.get("title") or ""),
+                            str(body.get("username") or ""),
+                            str(body.get("origin") or ""),
+                            str(body.get("password") or ""),
+                        )
+                        self._send_json(200, {"ok": True, "title": e.title}, origin)
+                    except Exception as err:
+                        self._send_json(400, {"error": str(err)}, origin)
+                    return
+                if path == "/v1/update":
+                    try:
+                        idx = int(str(body.get("id") or "-1"))
+                        orig = state._entries[idx]
+                        e = state.upsert_entry(
+                            orig.title,
+                            str(body.get("username") or orig.username),
+                            orig.url,
+                            str(body.get("password") or ""),
+                            notes=strip_totp_from_notes(orig.notes),
+                            totp_raw=extract_totp_uri(orig.notes) or "",
+                            existing_uuid=orig.uuid,
+                        )
+                        self._send_json(200, {"ok": True, "title": e.title, "updated": True}, origin)
+                    except Exception as err:
+                        self._send_json(400, {"error": str(err)}, origin)
+                    return
+                self._send_json(404, {"error": "Bulunamadı."}, origin)
+                return
+
+            if path.startswith("/api/"):
+                if not self._auth_ui():
+                    return
+                try:
+                    if path == "/api/unlock":
+                        res = state.unlock(
+                            str(body.get("password") or ""),
+                            str(body.get("server_url") or ""),
+                            str(body.get("vault_id") or ""),
+                            str(body.get("device_token") or ""),
+                        )
+                        self._send_json(200, res)
+                        return
+                    if path == "/api/lock":
+                        state.lock()
+                        self._send_json(200, {"ok": True})
+                        return
+                    if path == "/api/sync":
+                        state.sync_now()
+                        self._send_json(200, {"ok": True, "entries": _serialize_entries(state._entries)})
+                        return
+                    if path == "/api/save-entry":
+                        state.upsert_entry(
+                            str(body.get("title") or ""),
+                            str(body.get("username") or ""),
+                            str(body.get("url") or ""),
+                            str(body.get("password") or ""),
+                            str(body.get("notes") or ""),
+                            str(body.get("totp") or ""),
+                            str(body.get("uuid") or ""),
+                        )
+                        self._send_json(200, {"ok": True, "entries": _serialize_entries(state._entries)})
+                        return
+                    if path == "/api/delete-entry":
+                        state.delete_entry(str(body.get("uuid") or ""))
+                        self._send_json(200, {"ok": True, "entries": _serialize_entries(state._entries)})
+                        return
+                except Exception as err:
+                    self._send_json(400, {"error": str(err)})
+                    return
+
+            self._send_json(404, {"error": "Bulunamadı."})
+
+    return Handler
+
+
+def open_app_window(url: str) -> None:
+    """Open Mühür in Edge/Chrome standalone --app window on Windows, falling back to browser."""
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe",
+            Path(os.environ.get("ProgramFiles", "")) / "Microsoft/Edge/Application/msedge.exe",
+            Path(os.environ.get("ProgramFiles", "")) / "Google/Chrome/Application/chrome.exe",
+            Path(os.environ.get("LocalAppData", "")) / "Google/Chrome/Application/chrome.exe",
+        ]
+        for exe in candidates:
+            if exe.exists():
+                try:
+                    subprocess.Popen([str(exe), f"--app={url}"])
+                    return
+                except OSError:
+                    pass
+    webbrowser.open(url)
+
+
+def main() -> int:
+    state = WindowsVaultState()
+    server = ThreadingHTTPServer((DEFAULT_HOST, DEFAULT_PORT), make_handler(state))
+    launch_url = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/launch?t={state.launch_nonce}"
+    if "--headless" not in sys.argv:
+        threading.Timer(0.4, open_app_window, args=(launch_url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

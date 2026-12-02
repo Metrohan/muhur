@@ -61,6 +61,6 @@ https://raw.githubusercontent.com/Metrohan/muhur/main/altstore-source.json
 ## Testler & Güvenlik
 
 ```bash
-python3 -B -m unittest -v
+python3 -B -m unittest discover -s tests -v
 ```
 Güvenlik mimarisi ve şifreleme detayları için [SECURITY.md](SECURITY.md) dosyasına bakabilirsin. Lisans: [MIT](LICENSE).

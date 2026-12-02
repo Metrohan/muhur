@@ -12,6 +12,9 @@ __pycache__/
 *.db-shm
 .env
 .env.*
+zen-extension/.amo-upload-uuid
 server-rust/target/
 server-rust/target-musl/
 dist/
+build/
+*.spec

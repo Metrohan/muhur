@@ -1,0 +1,11 @@
+version: 2
+
+secret:
+  ignored_paths:
+    - "tests/**"
+    - "server-rust/Cargo.lock"
+  ignored_matches:
+    - name: "RFC 6238 public TOTP test vector"
+      match: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    - name: "Google Authenticator public Base32 example"
+      match: "JBSWY3DPEHPK3PXP"

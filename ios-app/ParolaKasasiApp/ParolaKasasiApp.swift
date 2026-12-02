@@ -834,7 +834,7 @@ struct PairingSetupView: View {
     @ObservedObject var model: VaultViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var serverURL = "http://100.68.244.159:8732"
+    @State private var serverURL = "https://muhur-sync.example.workers.dev"
     @State private var pairingCode = ""
     @State private var vaultId = ""
     @State private var syncKeyHex = ""

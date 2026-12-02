@@ -32,7 +32,7 @@ console.log(Buffer.from(resealed).toString('hex'));
 """
         result = subprocess.run(
             ["node", "--input-type=module", "-e", script],
-            cwd=Path(__file__).resolve().parent,
+            cwd=Path(__file__).resolve().parent.parent / "docs",
             input=json.dumps({"keyHex": KEY.hex(), "envelopeHex": envelope.hex(), "ids": IDS}),
             text=True, capture_output=True, check=True,
         )

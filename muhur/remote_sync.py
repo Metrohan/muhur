@@ -15,7 +15,7 @@ from record_v1 import open_record, seal
 import sodium
 
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "parola-kasasi"
-DEFAULT_SERVER_URL = "http://100.68.244.159:8732"
+DEFAULT_SERVER_URL = "http://127.0.0.1:8732"
 DEFAULT_TOKEN_FILE = DEFAULT_CONFIG_DIR / "evnode.token"
 DEFAULT_SYNC_STATE_FILE = DEFAULT_CONFIG_DIR / "sync.json"
 
