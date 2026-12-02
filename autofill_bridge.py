@@ -14,6 +14,7 @@ from biometric_unlock import (
     VaultPrefs,
     is_fingerprint_available,
     lookup_vault_secret,
+    uses_tpm_polkit,
     verify_fingerprint,
 )
 from fast_cache import (
@@ -166,13 +167,18 @@ class BridgeState:
         if not prefs.last_kdbx or not Path(prefs.last_kdbx).exists():
             return False, "Önce masaüstü uygulamasından bir KDBX kasası açıp parmak izini etkinleştir."
         vault_path = Path(prefs.last_kdbx)
-        secret = self.secret_lookup(vault_path)
-        if secret is None:
-            return False, "Keyring'de kayıtlı kasa parolası yok. Masaüstü uygulamasından parmak izini etkinleştir."
-
-        ok, msg = self.fp_verify(timeout_sec=20.0)
-        if not ok:
-            return False, msg
+        # If TPM2+polkit is installed and default secret_lookup is used, pkexec itself handles live auth
+        if self.secret_lookup is lookup_vault_secret and uses_tpm_polkit():
+            secret = self.secret_lookup(vault_path)
+            if secret is None:
+                return False, "TPM2 kimlik doğrulaması iptal edildi veya kasa mühürlü değil."
+        else:
+            secret = self.secret_lookup(vault_path)
+            if secret is None:
+                return False, "Keyring'de kayıtlı kasa parolası yok. Masaüstü uygulamasından parmak izini etkinleştir."
+            ok, msg = self.fp_verify(timeout_sec=20.0)
+            if not ok:
+                return False, msg
 
         key_file = Path(prefs.last_key_file) if prefs.last_key_file else None
         if key_file and not key_file.exists():
@@ -310,10 +316,17 @@ class BridgeState:
         if master_pw is None:
             return 401, {"error": "Keyring'de kasa parolası yok; masaüstü uygulamasından parmak izini etkinleştir."}
 
-        # Always require live fingerprint confirmation before writing a new entry
-        ok, msg = self.fp_verify(timeout_sec=20.0)
-        if not ok:
-            return 401, {"error": msg}
+        # Require live fingerprint confirmation only when biometric unlock is enabled & available
+        fp_ok, _ = self.fp_check()
+        if prefs.biometric_enabled and fp_ok:
+            ok, msg = self.fp_verify(timeout_sec=20.0)
+            if not ok:
+                return 401, {"error": msg}
+        else:
+            with self._lock:
+                self._expire_if_needed()
+                if not self._entries:
+                    return 423, {"error": "Kaydetmek için önce kasanın kilidini aç."}
 
         key_file = Path(prefs.last_key_file) if prefs.last_key_file else None
         if key_file and not key_file.exists():
@@ -373,9 +386,11 @@ class BridgeState:
         if master_pw is None:
             return 401, {"error": "Keyring'de kasa parolası yok."}
 
-        ok, msg = self.fp_verify(timeout_sec=20.0)
-        if not ok:
-            return 401, {"error": msg}
+        fp_ok, _ = self.fp_check()
+        if prefs.biometric_enabled and fp_ok:
+            ok, msg = self.fp_verify(timeout_sec=20.0)
+            if not ok:
+                return 401, {"error": msg}
 
         key_file = Path(prefs.last_key_file) if prefs.last_key_file else None
         if key_file and not key_file.exists():

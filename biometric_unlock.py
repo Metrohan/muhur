@@ -73,6 +73,26 @@ class VaultPrefs:
                 tmp.unlink(missing_ok=True)
 
 
+def uses_tpm_polkit() -> bool:
+    """Return True if hardware TPM2 + polkit secret store is installed."""
+    try:
+        from tpm_polkit import is_tpm_polkit_installed
+        return is_tpm_polkit_installed()
+    except Exception:
+        return False
+
+
+def has_vault_secret(vault_path: Path) -> bool:
+    """Non-interactive check whether a vault secret is configured (never triggers pkexec)."""
+    if uses_tpm_polkit():
+        return True
+    resolved = str(vault_path.resolve())
+    try:
+        return Secret.password_lookup_sync(SECRET_SCHEMA, {"vault_path": resolved}, None) is not None
+    except GLib.Error:
+        return False
+
+
 def store_vault_secret(vault_path: Path, master_password: str) -> None:
     """Store vault master password in TPM2+polkit (if installed) or GNOME Keyring."""
     try:

@@ -15,9 +15,11 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from biometric_unlock import (  # noqa: E402
     VaultPrefs,
     clear_vault_secret,
+    has_vault_secret,
     is_fingerprint_available,
     lookup_vault_secret,
     store_vault_secret,
+    uses_tpm_polkit,
     verify_fingerprint,
 )
 from fast_cache import (  # noqa: E402
@@ -410,7 +412,7 @@ class VaultWindow(Adw.ApplicationWindow):
             vault
             and self.prefs.biometric_enabled
             and self._fp_available
-            and lookup_vault_secret(vault) is not None
+            and has_vault_secret(vault)
         )
 
     def _refresh_lock_view(self):
@@ -478,7 +480,17 @@ class VaultWindow(Adw.ApplicationWindow):
             GLib.idle_add(self.lock_subtitle.set_label, msg)
 
         def worker():
-            return verify_fingerprint(timeout_sec=20.0, on_status=on_status, cancel_event=cancel)
+            if uses_tpm_polkit():
+                on_status("TPM2 + polkit kimlik doğrulaması bekleniyor…")
+                secret = lookup_vault_secret(vault)
+                if secret is None:
+                    return False, "TPM2 kimlik doğrulaması iptal edildi veya kasa mühürlü değil.", None
+                return True, "Doğrulandı", secret
+            ok, msg = verify_fingerprint(timeout_sec=20.0, on_status=on_status, cancel_event=cancel)
+            if not ok:
+                return False, msg, None
+            secret = lookup_vault_secret(vault)
+            return True, msg, secret
 
         fut = self.executor.submit(worker)
 
@@ -487,17 +499,16 @@ class VaultWindow(Adw.ApplicationWindow):
                 if self._fp_cancel is cancel:
                     self._fp_cancel = None
                 try:
-                    ok, msg = fut.result()
+                    ok, msg, secret = fut.result()
                 except Exception:
-                    ok, msg = False, "Parmak izi doğrulanamadı."
+                    ok, msg, secret = False, "Parmak izi doğrulanamadı.", None
                 if not ok:
                     self.lock_subtitle.set_label(msg)
                     self.lock_primary_btn.set_label("Parmak iziyle aç")
                     self.lock_primary_btn.set_sensitive(True)
                     return False
-                secret = lookup_vault_secret(vault)
                 if secret is None:
-                    self._show_toast("Keyring'de kasa parolası bulunamadı; ana parolayla aç.", timeout=5)
+                    self._show_toast("Kayıtlı kasa parolası bulunamadı; ana parolayla aç.", timeout=5)
                     self._refresh_lock_view()
                     self.open_unlock_dialog(vault)
                     return False
@@ -505,7 +516,7 @@ class VaultWindow(Adw.ApplicationWindow):
                 if kf and not kf.exists():
                     kf = None
                 self._unlock_async(
-                    vault, secret, kf, is_reload=False, remember_biometric=True, use_fast_cache=True
+                    vault, secret, kf, is_reload=False, remember_biometric=None, use_fast_cache=True
                 )
                 return False
 
@@ -624,6 +635,10 @@ class VaultWindow(Adw.ApplicationWindow):
         audit_btn.set_child(audit_box)
         audit_btn.connect("clicked", lambda *_: self.open_security_audit_dialog())
         content_header.pack_start(audit_btn)
+
+        settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", tooltip_text="Ayarlar (parmak izi, senkron, güvenlik)")
+        settings_btn.connect("clicked", lambda *_: self.open_settings_dialog())
+        content_header.pack_start(settings_btn)
 
         lock_btn = Gtk.Button(tooltip_text="Kasayı kilitle (Ctrl+L)")
         lock_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -2420,6 +2435,74 @@ class VaultWindow(Adw.ApplicationWindow):
         toast = Adw.Toast(title=message)
         toast.set_timeout(timeout)
         self.toast_overlay.add_toast(toast)
+
+    def open_settings_dialog(self):
+        dialog = Adw.Dialog()
+        dialog.set_title("Ayarlar")
+        dialog.set_content_width(460)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        box.set_margin_top(16)
+        box.set_margin_bottom(24)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+
+        bio_group = Adw.PreferencesGroup(
+            title="Kimlik Doğrulama",
+            description="Parmak izi sensörü olmayan bilgisayarlarda ana parolayla sorunsuz çalışır.",
+        )
+
+        sensor_desc = (
+            f"Sensör: {self._fp_sensor_name}"
+            if self._fp_available
+            else "Bu cihazda parmak izi sensörü algılanmadı (ana parola modu)"
+        )
+        bio_switch = Adw.SwitchRow(
+            title="Parmak iziyle kilit açma",
+            subtitle=sensor_desc,
+        )
+        bio_switch.set_active(bool(self.prefs.biometric_enabled and self._fp_available))
+        bio_switch.set_sensitive(self._fp_available)
+
+        def on_bio_toggled(row, _param):
+            enabled = row.get_active()
+            self.prefs.biometric_enabled = enabled
+            if not enabled and self.source:
+                clear_vault_secret(self.source)
+                self._show_toast("Parmak izi kapatıldı; bir sonraki açılışta ana parola sorulacak.", timeout=4)
+            elif enabled:
+                self._show_toast("Parmak izi açıldı; bir sonraki ana parola girişinde kaydedilecek.", timeout=4)
+            self.prefs.save()
+
+        bio_switch.connect("notify::active", on_bio_toggled)
+        bio_group.add(bio_switch)
+
+        tpm_status = "Aktif (TPM2 + polkit)" if uses_tpm_polkit() else "GNOME Keyring (isteğe bağlı TPM2 kurulabilir)"
+        tpm_row = Adw.ActionRow(title="Anahtar saklama katmanı", subtitle=tpm_status)
+        bio_group.add(tpm_row)
+        box.append(bio_group)
+
+        sync_group = Adw.PreferencesGroup(title="Senkronizasyon")
+        auto_sync_switch = Adw.SwitchRow(
+            title="Açılışta otomatik senkronize et",
+            subtitle="Kasa açıldığında uzak sunucuyla (evnode / Cloudflare) arka planda eşitler.",
+        )
+        auto_sync_switch.set_active(bool(self.prefs.auto_sync_evnode))
+
+        def on_sync_toggled(row, _param):
+            self.prefs.auto_sync_evnode = row.get_active()
+            self.prefs.save()
+
+        auto_sync_switch.connect("notify::active", on_sync_toggled)
+        sync_group.add(auto_sync_switch)
+        box.append(sync_group)
+
+        toolbar.set_content(box)
+        dialog.set_child(toolbar)
+        dialog.present(self)
 
     def open_security_audit_dialog(self):
         if not self.source:

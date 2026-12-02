@@ -68,10 +68,11 @@ class BiometricUnlockTests(unittest.TestCase):
 
     def test_secret_keyring_roundtrip_with_synthetic_path(self):
         synthetic = Path("/tmp/parola-kasasi-unit-test-synthetic.kdbx")
-        try:
-            bio.store_vault_secret(synthetic, "synthetic-master-pw-123")
-            found = bio.lookup_vault_secret(synthetic)
-            self.assertEqual(found, "synthetic-master-pw-123")
-        finally:
-            bio.clear_vault_secret(synthetic)
-        self.assertIsNone(bio.lookup_vault_secret(synthetic))
+        with patch("tpm_polkit.is_tpm_polkit_installed", return_value=False):
+            try:
+                bio.store_vault_secret(synthetic, "synthetic-master-pw-123")
+                found = bio.lookup_vault_secret(synthetic)
+                self.assertEqual(found, "synthetic-master-pw-123")
+            finally:
+                bio.clear_vault_secret(synthetic)
+            self.assertIsNone(bio.lookup_vault_secret(synthetic))

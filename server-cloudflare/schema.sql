@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS devices (
+    token TEXT PRIMARY KEY,
+    active INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    last_seen_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS pairing (
+    code TEXT PRIMARY KEY,
+    creator TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS revisions (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    revision TEXT NOT NULL UNIQUE,
+    record TEXT NOT NULL,
+    envelope TEXT NOT NULL
+);

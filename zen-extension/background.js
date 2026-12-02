@@ -79,24 +79,27 @@ api.tabs.onRemoved.addListener((tabId) => {
   pendingSaves.delete(tabId);
 });
 
-api.runtime.onMessage.addListener((msg, sender) => {
-  if (!msg || typeof msg.type !== "string") return undefined;
+api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg.type !== "string") return false;
 
   if (msg.type === "GENERATE_PASSWORD") {
-    return Promise.resolve({ password: generateStrongPassword(msg.length) });
+    sendResponse({ password: generateStrongPassword(msg.length) });
+    return false;
   }
 
   // All content-script messages must come from a top-level HTTPS frame
   const tabId = sender.tab?.id;
   if (tabId == null || sender.frameId !== 0) {
-    return Promise.resolve({ ok: false, error: "Sadece üst HTTPS çerçevesinde çalışır." });
+    sendResponse({ ok: false, error: "Sadece üst HTTPS çerçevesinde çalışır." });
+    return false;
   }
   const origin = parseHttpsOrigin(sender.tab?.url || "");
   if (!origin) {
-    return Promise.resolve({ ok: false, error: "Sadece HTTPS sitelerde çalışır." });
+    sendResponse({ ok: false, error: "Sadece HTTPS sitelerde çalışır." });
+    return false;
   }
 
-  return (async () => {
+  (async () => {
     switch (msg.type) {
       case "GET_CONTEXT": {
         const token = await getToken();
@@ -251,5 +254,8 @@ api.runtime.onMessage.addListener((msg, sender) => {
       default:
         return { ok: false, error: "Bilinmeyen istek." };
     }
-  })();
+  })()
+    .then((res) => sendResponse(res))
+    .catch((err) => sendResponse({ ok: false, error: String(err?.message || err || "Hata.") }));
+  return true;
 });

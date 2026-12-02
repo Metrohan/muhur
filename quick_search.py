@@ -13,7 +13,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from biometric_unlock import VaultPrefs, lookup_vault_secret, verify_fingerprint  # noqa: E402
+from biometric_unlock import (  # noqa: E402
+    VaultPrefs,
+    has_vault_secret,
+    is_fingerprint_available,
+    lookup_vault_secret,
+    uses_tpm_polkit,
+    verify_fingerprint,
+)
 from fast_cache import (  # noqa: E402
     get_or_create_cache_key,
     load_fast_cache,
@@ -114,6 +121,23 @@ class QuickSearchWindow(Adw.ApplicationWindow):
         self.status_page.add_css_class("compact")
         self.stack.add_named(self.status_page, "status")
 
+        pw_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        pw_box.set_valign(Gtk.Align.CENTER)
+        pw_box.set_margin_start(48)
+        pw_box.set_margin_end(48)
+        pw_lbl = Gtk.Label(label="Ana parolayla kilidi aç")
+        pw_lbl.add_css_class("title-3")
+        self.pw_entry = Gtk.PasswordEntry()
+        self.pw_entry.set_show_peek_icon(True)
+        self.pw_entry.set_placeholder_text("Kasa ana parolası… (Enter)")
+        self.pw_entry.connect("activate", self._on_password_unlock)
+        self.pw_err = Gtk.Label(label="")
+        self.pw_err.add_css_class("caption")
+        pw_box.append(pw_lbl)
+        pw_box.append(self.pw_entry)
+        pw_box.append(self.pw_err)
+        self.stack.add_named(pw_box, "password")
+
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_vexpand(True)
@@ -150,20 +174,31 @@ class QuickSearchWindow(Adw.ApplicationWindow):
             return False
 
         vault_path = Path(prefs.last_kdbx)
-        secret = lookup_vault_secret(vault_path)
-        if secret is None:
-            self.status_page.set_title("Parmak izi kayıtlı değil")
-            self.status_page.set_description("Mühür masaüstünde parmak iziyle açmayı etkinleştir.")
-            return False
-
+        self._vault_path = vault_path
         key_file = Path(prefs.last_key_file) if prefs.last_key_file else None
         if key_file and not key_file.exists():
             key_file = None
+        self._key_file = key_file
+
+        fp_ok, _ = is_fingerprint_available()
+        if not (prefs.biometric_enabled and fp_ok and has_vault_secret(vault_path)):
+            self.header_title.set_subtitle(f"{vault_path.name} · ana parola")
+            self.stack.set_visible_child_name("password")
+            self.pw_entry.grab_focus()
+            return False
 
         def worker():
-            ok, msg = verify_fingerprint(timeout_sec=20.0, cancel_event=self._cancel)
-            if not ok:
-                return False, msg, []
+            if uses_tpm_polkit():
+                secret = lookup_vault_secret(vault_path)
+                if secret is None:
+                    return False, "TPM2 doğrulaması iptal edildi.", []
+            else:
+                ok, msg = verify_fingerprint(timeout_sec=20.0, cancel_event=self._cancel)
+                if not ok:
+                    return False, msg, []
+                secret = lookup_vault_secret(vault_path)
+                if secret is None:
+                    return False, "Keyring'de kasa parolası bulunamadı.", []
             snap = snapshot_file(vault_path)
             cache_key = lookup_cache_key(vault_path)
             entries = load_fast_cache(vault_path, snap.sha256, cache_key) if cache_key else None
@@ -199,6 +234,42 @@ class QuickSearchWindow(Adw.ApplicationWindow):
 
         fut.add_done_callback(done)
         return False
+
+    def _on_password_unlock(self, _entry):
+        pw = self.pw_entry.get_text()
+        self.pw_entry.set_text("")
+        if not pw:
+            return
+        self.pw_entry.set_sensitive(False)
+        self.pw_err.set_label("Açılıyor…")
+        vault_path = self._vault_path
+        key_file = self._key_file
+
+        def worker():
+            return read_database(vault_path, pw, key_file)
+
+        fut = self.executor.submit(worker)
+
+        def done(_f):
+            def on_ui():
+                self.pw_entry.set_sensitive(True)
+                try:
+                    entries = fut.result()
+                except Exception as err:
+                    self.pw_err.set_label(str(err))
+                    self.pw_entry.grab_focus()
+                    return False
+                self.entries = entries
+                self.header_title.set_subtitle(f"{vault_path.name} · {len(entries)} kayıt")
+                self.search_entry.set_sensitive(True)
+                self.stack.set_visible_child_name("list")
+                self._refresh_list()
+                self.search_entry.grab_focus()
+                return False
+
+            GLib.idle_add(on_ui)
+
+        fut.add_done_callback(done)
 
     def _refresh_list(self):
         while child := self.listbox.get_first_child():

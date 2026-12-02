@@ -1,0 +1,14 @@
+services:
+  muhur-sync:
+    build: .
+    container_name: muhur-sync
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - PAROLA_BIND=0.0.0.0:8732
+    ports:
+      - "127.0.0.1:8732:8732"
+    volumes:
+      - ./data:/data
+    read_only: true
+    mem_limit: 32m
