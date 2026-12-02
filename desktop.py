@@ -33,7 +33,7 @@ from emergency_kit import create_encrypted_kdbx_backup, write_emergency_kit  # n
 from import_csv import import_csv_into_kdbx  # noqa: E402
 from qr_code import build_pairing_uri, render_qr_png  # noqa: E402
 from security_audit import audit_entries, audit_hibp_entries  # noqa: E402
-from totp import totp_for_notes  # noqa: E402
+from totp import extract_totp_uri, merge_totp_into_notes, strip_totp_from_notes, totp_for_notes  # noqa: E402
 from kdbx_sync import (  # noqa: E402
     ChangeStatus,
     KdbxConflictError,
@@ -1673,6 +1673,7 @@ class VaultWindow(Adw.ApplicationWindow):
         user_row = Adw.EntryRow(title="Kullanıcı adı")
         url_row = Adw.EntryRow(title="Site adresi (https://…)")
         pw_row = Adw.PasswordEntryRow(title="Kayıt parolası")
+        totp_input_row = Adw.EntryRow(title="2FA gizli anahtar veya otpauth:// (isteğe bağlı)")
         notes_row = Adw.EntryRow(title="Notlar (isteğe bağlı)")
 
         def on_kind_changed(*_):
@@ -1710,7 +1711,7 @@ class VaultWindow(Adw.ApplicationWindow):
         gen_btn.connect("clicked", lambda *_: pw_row.set_text(generate_password(20)))
         pw_row.add_suffix(gen_btn)
 
-        for r in (kind_row, title_row, user_row, url_row, pw_row, notes_row):
+        for r in (kind_row, title_row, user_row, url_row, pw_row, totp_input_row, notes_row):
             entry_group.add(r)
         box.append(entry_group)
 
@@ -1734,13 +1735,25 @@ class VaultWindow(Adw.ApplicationWindow):
         save_btn.add_css_class("emerald-primary")
 
         def submit(*_):
+            title_val = title_row.get_text().strip()
+            user_val = user_row.get_text().strip()
+            try:
+                merged_notes = merge_totp_into_notes(
+                    notes_row.get_text().strip(),
+                    totp_input_row.get_text().strip(),
+                    title=title_val,
+                    username=user_val,
+                )
+            except ValueError as err:
+                self._show_toast(str(err), timeout=5)
+                return
             entry = Entry(
-                title=title_row.get_text().strip(),
+                title=title_val,
                 group="",
-                username=user_row.get_text().strip(),
+                username=user_val,
                 url=url_row.get_text().strip(),
                 password=pw_row.get_text(),
-                notes=notes_row.get_text().strip(),
+                notes=merged_notes,
             )
             master_pw = master_row.get_text()
             as_copy = copy_only_row.get_active()
@@ -1911,8 +1924,12 @@ class VaultWindow(Adw.ApplicationWindow):
         url_row.set_text(entry.url)
         pw_row = Adw.PasswordEntryRow(title="Kayıt parolası")
         pw_row.set_text(entry.password)
+        totp_input_row = Adw.EntryRow(title="2FA gizli anahtar veya otpauth:// (isteğe bağlı)")
+        existing_totp = extract_totp_uri(entry.notes)
+        if existing_totp:
+            totp_input_row.set_text(existing_totp)
         notes_row = Adw.EntryRow(title="Notlar")
-        notes_row.set_text(entry.notes)
+        notes_row.set_text(strip_totp_from_notes(entry.notes))
 
         gen_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Yeni güçlü parola üret")
         gen_btn.add_css_class("flat")
@@ -1920,7 +1937,7 @@ class VaultWindow(Adw.ApplicationWindow):
         gen_btn.connect("clicked", lambda *_: pw_row.set_text(generate_password(20)))
         pw_row.add_suffix(gen_btn)
 
-        for r in (title_row, user_row, url_row, pw_row, notes_row):
+        for r in (title_row, user_row, url_row, pw_row, totp_input_row, notes_row):
             entry_group.add(r)
         box.append(entry_group)
 
@@ -1938,13 +1955,25 @@ class VaultWindow(Adw.ApplicationWindow):
         save_btn.add_css_class("emerald-primary")
 
         def submit(*_):
+            title_val = title_row.get_text().strip()
+            user_val = user_row.get_text().strip()
+            try:
+                merged_notes = merge_totp_into_notes(
+                    notes_row.get_text().strip(),
+                    totp_input_row.get_text().strip(),
+                    title=title_val,
+                    username=user_val,
+                )
+            except ValueError as err:
+                self._show_toast(str(err), timeout=5)
+                return
             updated = Entry(
-                title=title_row.get_text().strip(),
+                title=title_val,
                 group=entry.group,
-                username=user_row.get_text().strip(),
+                username=user_val,
                 url=url_row.get_text().strip(),
                 password=pw_row.get_text(),
-                notes=notes_row.get_text().strip(),
+                notes=merged_notes,
                 uuid=entry.uuid,
                 cli_path=entry.cli_path,
             )
@@ -2219,6 +2248,11 @@ class VaultWindow(Adw.ApplicationWindow):
         text_col.append(sub)
 
         box.append(text_col)
+        if extract_totp_uri(entry.notes):
+            badge = Gtk.Label(label="2FA")
+            badge.add_css_class("sync-pill")
+            badge.set_valign(Gtk.Align.CENTER)
+            box.append(badge)
         row.set_child(box)
         return row
 

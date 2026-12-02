@@ -2,6 +2,8 @@ import AVFoundation
 import SwiftUI
 
 struct QRScannerSheet: View {
+    var expectedPrefix: String = "muhur://pair?"
+    var hintText: String = "Masaüstündeki Mühür QR kodunu çerçeveye tut"
     let onScanned: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var errorMsg = ""
@@ -10,6 +12,7 @@ struct QRScannerSheet: View {
         NavigationStack {
             ZStack {
                 QRScannerRepresentable(
+                    expectedPrefix: expectedPrefix,
                     onScanned: { code in
                         onScanned(code)
                         dismiss()
@@ -22,7 +25,7 @@ struct QRScannerSheet: View {
 
                 VStack {
                     Spacer()
-                    Text(errorMsg.isEmpty ? "Masaüstündeki Mühür QR kodunu çerçeveye tut" : errorMsg)
+                    Text(errorMsg.isEmpty ? hintText : errorMsg)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
@@ -43,11 +46,13 @@ struct QRScannerSheet: View {
 }
 
 private struct QRScannerRepresentable: UIViewControllerRepresentable {
+    let expectedPrefix: String
     let onScanned: (String) -> Void
     let onError: (String) -> Void
 
     func makeUIViewController(context: Context) -> ScannerViewController {
         let vc = ScannerViewController()
+        vc.expectedPrefix = expectedPrefix
         vc.onScanned = onScanned
         vc.onError = onError
         return vc
@@ -57,6 +62,7 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
 }
 
 private final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var expectedPrefix: String = "muhur://pair?"
     var onScanned: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
@@ -120,7 +126,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
               let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
               obj.type == .qr,
               let value = obj.stringValue,
-              value.hasPrefix("muhur://pair?")
+              value.lowercased().hasPrefix(expectedPrefix.lowercased())
         else {
             return
         }

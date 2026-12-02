@@ -487,9 +487,11 @@ struct AddEntryView: View {
     @State private var username = ""
     @State private var url = "https://"
     @State private var password = ""
+    @State private var totpInput = ""
     @State private var notes = ""
     @State private var errorMsg = ""
     @State private var busy = false
+    @State private var showTotpScanner = false
 
     var body: some View {
         NavigationStack {
@@ -517,6 +519,20 @@ struct AddEntryView: View {
                     TextField("Notlar (isteğe bağlı)", text: $notes)
                 }
 
+                Section("2FA (TOTP Doğrulama Kodu)") {
+                    HStack {
+                        TextField("Gizli anahtar veya otpauth://", text: $totpInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button {
+                            showTotpScanner = true
+                        } label: {
+                            Image(systemName: "qrcode.viewfinder")
+                        }
+                        .accessibilityLabel("2FA QR Kod Tara")
+                    }
+                }
+
                 if !errorMsg.isEmpty {
                     Section {
                         Text(errorMsg).foregroundStyle(.red).font(.caption)
@@ -529,12 +545,22 @@ struct AddEntryView: View {
                         errorMsg = ""
                         Task {
                             do {
+                                guard let mergedNotes = TOTPGenerator.mergeIntoNotes(
+                                    notes,
+                                    totpRaw: totpInput,
+                                    title: title,
+                                    username: username
+                                ) else {
+                                    errorMsg = "Geçersiz 2FA gizli anahtarı (Base32 veya otpauth://totp/... olmalı)."
+                                    busy = false
+                                    return
+                                }
                                 try await model.addAndPushEntry(
                                     title: title,
                                     username: username,
                                     url: url == "https://" ? "" : url,
                                     password: password,
-                                    notes: notes
+                                    notes: mergedNotes
                                 )
                                 dismiss()
                             } catch {
@@ -550,6 +576,14 @@ struct AddEntryView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Vazgeç") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showTotpScanner) {
+                QRScannerSheet(
+                    expectedPrefix: "otpauth://totp/",
+                    hintText: "Sitenin 2FA QR kodunu çerçeveye tut"
+                ) { uri in
+                    totpInput = uri
                 }
             }
         }
@@ -681,9 +715,11 @@ struct EditEntryView: View {
     @State private var username: String
     @State private var url: String
     @State private var password: String
+    @State private var totpInput: String
     @State private var notes: String
     @State private var errorMsg = ""
     @State private var busy = false
+    @State private var showTotpScanner = false
 
     init(entry: VaultEntry, model: VaultViewModel) {
         self.entry = entry
@@ -692,7 +728,8 @@ struct EditEntryView: View {
         _username = State(initialValue: entry.username)
         _url = State(initialValue: entry.url)
         _password = State(initialValue: entry.password)
-        _notes = State(initialValue: entry.notes)
+        _totpInput = State(initialValue: TOTPGenerator.extractURI(from: entry.notes) ?? "")
+        _notes = State(initialValue: TOTPGenerator.stripFromNotes(entry.notes))
     }
 
     var body: some View {
@@ -721,6 +758,20 @@ struct EditEntryView: View {
                         .lineLimit(2...5)
                 }
 
+                Section("2FA (TOTP Doğrulama Kodu)") {
+                    HStack {
+                        TextField("Gizli anahtar veya otpauth://", text: $totpInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button {
+                            showTotpScanner = true
+                        } label: {
+                            Image(systemName: "qrcode.viewfinder")
+                        }
+                        .accessibilityLabel("2FA QR Kod Tara")
+                    }
+                }
+
                 if !errorMsg.isEmpty {
                     Section {
                         Text(errorMsg).foregroundStyle(.red).font(.caption)
@@ -733,13 +784,23 @@ struct EditEntryView: View {
                         errorMsg = ""
                         Task {
                             do {
+                                guard let mergedNotes = TOTPGenerator.mergeIntoNotes(
+                                    notes,
+                                    totpRaw: totpInput,
+                                    title: title,
+                                    username: username
+                                ) else {
+                                    errorMsg = "Geçersiz 2FA gizli anahtarı (Base32 veya otpauth://totp/... olmalı)."
+                                    busy = false
+                                    return
+                                }
                                 try await model.updateAndPushEntry(
                                     original: entry,
                                     title: title,
                                     username: username,
                                     url: url,
                                     password: password,
-                                    notes: notes
+                                    notes: mergedNotes
                                 )
                                 dismiss()
                             } catch {
@@ -755,6 +816,14 @@ struct EditEntryView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Vazgeç") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showTotpScanner) {
+                QRScannerSheet(
+                    expectedPrefix: "otpauth://totp/",
+                    hintText: "Sitenin 2FA QR kodunu çerçeveye tut"
+                ) { uri in
+                    totpInput = uri
                 }
             }
         }

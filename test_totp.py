@@ -1,6 +1,15 @@
 import unittest
 
-from totp import TotpConfig, extract_totp_uri, generate_totp, parse_totp_uri, totp_for_notes
+from totp import (
+    TotpConfig,
+    extract_totp_uri,
+    generate_totp,
+    merge_totp_into_notes,
+    normalize_totp_input,
+    parse_totp_uri,
+    strip_totp_from_notes,
+    totp_for_notes,
+)
 
 
 class TotpTests(unittest.TestCase):
@@ -31,6 +40,16 @@ class TotpTests(unittest.TestCase):
     def test_missing_or_invalid_returns_none(self):
         self.assertIsNone(totp_for_notes("Sadece düz not"))
         self.assertIsNone(totp_for_notes("TOTP: otpauth://totp/bad?secret=!!!"))
+
+    def test_raw_base32_normalization_and_notes_roundtrip(self):
+        uri = normalize_totp_input("jbsw y3dp ehpk 3pxp", title="GitHub", username="meto")
+        self.assertTrue(uri.startswith("otpauth://totp/"))
+        self.assertIn("secret=JBSWY3DPEHPK3PXP", uri)
+
+        merged = merge_totp_into_notes("İş hesabı", "JBSWY3DPEHPK3PXP", title="GitHub", username="meto")
+        self.assertIn("İş hesabı", merged)
+        self.assertIsNotNone(totp_for_notes(merged, now=1700000000))
+        self.assertEqual(strip_totp_from_notes(merged), "İş hesabı")
 
 
 if __name__ == "__main__":

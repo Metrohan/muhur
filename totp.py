@@ -111,3 +111,41 @@ def totp_for_notes(notes: str, now: float | None = None) -> TotpCode | None:
         return generate_totp(parse_totp_uri(uri), now=now)
     except ValueError:
         return None
+
+
+def normalize_totp_input(raw: str, title: str = "", username: str = "") -> str:
+    """Accept either an otpauth://totp/... URI or a raw Base32 secret and return a valid URI."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if text.lower().startswith("otpauth://totp/"):
+        parse_totp_uri(text)  # validate
+        return text
+    cleaned = re.sub(r"[\s-]+", "", text).upper()
+    _decode_base32(cleaned)  # validate Base32
+    from urllib.parse import quote
+    issuer = (title or "Muhur").strip() or "Muhur"
+    acct = (username or issuer).strip()
+    label = quote(f"{issuer}:{acct}")
+    return f"otpauth://totp/{label}?secret={cleaned}&issuer={quote(issuer)}"
+
+
+def strip_totp_from_notes(notes: str) -> str:
+    """Remove any 'TOTP: otpauth://...' line from notes for clean form editing."""
+    if not notes:
+        return ""
+    lines = []
+    for line in notes.splitlines():
+        if re.match(r"^\s*(TOTP\s*:\s*)?otpauth://totp/\S+\s*$", line, re.IGNORECASE):
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def merge_totp_into_notes(notes: str, totp_raw: str, title: str = "", username: str = "") -> str:
+    """Combine plain notes with an optional 2FA URI or raw Base32 secret."""
+    clean_notes = strip_totp_from_notes(notes)
+    uri = normalize_totp_input(totp_raw, title=title, username=username)
+    if not uri:
+        return clean_notes
+    return f"{clean_notes}\nTOTP: {uri}".strip() if clean_notes else f"TOTP: {uri}"

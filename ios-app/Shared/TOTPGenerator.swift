@@ -90,6 +90,36 @@ public enum TOTPGenerator {
         return generate(config: cfg, date: date)
     }
 
+    public static func normalizeInput(_ raw: String, title: String, username: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        if trimmed.lowercased().hasPrefix("otpauth://totp/") {
+            return parse(uri: trimmed) != nil ? trimmed : nil
+        }
+        let cleaned = trimmed.uppercased().filter { $0 != " " && $0 != "-" }
+        guard decodeBase32(cleaned) != nil else { return nil }
+        let issuer = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Muhur" : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let acct = username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? issuer : username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = "\(issuer):\(acct)".addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "Muhur"
+        let encIssuer = issuer.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Muhur"
+        return "otpauth://totp/\(label)?secret=\(cleaned)&issuer=\(encIssuer)"
+    }
+
+    public static func stripFromNotes(_ notes: String) -> String {
+        let lines = notes.components(separatedBy: .newlines).filter { line in
+            let t = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !(t.hasPrefix("otpauth://totp/") || t.hasPrefix("totp: otpauth://totp/") || t.hasPrefix("totp:otpauth://totp/"))
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func mergeIntoNotes(_ notes: String, totpRaw: String, title: String, username: String) -> String? {
+        guard let uri = normalizeInput(totpRaw, title: title, username: username) else { return nil }
+        let clean = stripFromNotes(notes)
+        if uri.isEmpty { return clean }
+        return clean.isEmpty ? "TOTP: \(uri)" : "\(clean)\nTOTP: \(uri)"
+    }
+
     private static func decodeBase32(_ input: String) -> Data? {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
         var lookup: [Character: UInt8] = [:]
