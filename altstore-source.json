@@ -1,0 +1,38 @@
+{
+  "name": "Mühür",
+  "identifier": "dev.metrohan.muhur.source",
+  "subtitle": "Kişisel, uçtan uca şifreli parola yöneticisi (Face ID + TOTP 2FA)",
+  "sourceURL": "https://raw.githubusercontent.com/Metrohan/muhur/main/altstore-source.json",
+  "iconURL": "https://raw.githubusercontent.com/Metrohan/muhur/main/assets/muhur-icon-1024.png",
+  "tintColor": "#10b981",
+  "apps": [
+    {
+      "name": "Mühür",
+      "bundleIdentifier": "dev.metrohan.muhur",
+      "developerName": "Metrohan",
+      "subtitle": "Face ID, TOTP 2FA ve E2EE senkronlu parola kasası",
+      "localizedDescription": "Mühür; KeePassXC (.kdbx) uyumlu, uçtan uca AES-256-GCM şifreli, Face ID korumalı, TOTP 2FA QR tarayıcılı ve self-host senkronizasyonlu açık kaynak kişisel parola yöneticisidir.",
+      "iconURL": "https://raw.githubusercontent.com/Metrohan/muhur/main/assets/muhur-icon-1024.png",
+      "tintColor": "#10b981",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "0.3.1",
+          "date": "2026-12-02",
+          "localizedDescription": "TOTP 2FA canlı kodlar + 2FA QR tarayıcı, QR kodla cihaz eşleştirme, Apple Passwords CSV aktarımı, kayıt ekleme/düzenleme/silme (tombstone) ve yeni Mühür logosu.",
+          "downloadURL": "https://github.com/Metrohan/muhur/releases/latest/download/Muhur-sideload.ipa",
+          "size": 2621440,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSFaceIDUsageDescription": "Mühür kasa kilidini Face ID ile açmak için kullanılır.",
+          "NSCameraUsageDescription": "Masaüstü eşleştirme QR kodu ve 2FA QR kodlarını taramak için kullanılır."
+        }
+      }
+    }
+  ],
+  "news": []
+}

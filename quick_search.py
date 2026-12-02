@@ -129,7 +129,7 @@ class QuickSearchWindow(Adw.ApplicationWindow):
         pw_lbl.add_css_class("title-3")
         self.pw_entry = Gtk.PasswordEntry()
         self.pw_entry.set_show_peek_icon(True)
-        self.pw_entry.set_placeholder_text("Kasa ana parolası… (Enter)")
+        self.pw_entry.props.placeholder_text = "Kasa ana parolası… (Enter)"
         self.pw_entry.connect("activate", self._on_password_unlock)
         self.pw_err = Gtk.Label(label="")
         self.pw_err.add_css_class("caption")
