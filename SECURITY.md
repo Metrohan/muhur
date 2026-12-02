@@ -2,7 +2,9 @@
 
 Mühür, **sıfır bilgi (zero-knowledge)** ilkesiyle tasarlanmıştır:
 
-- **Yerel kasa:** Standart KeePassXC `.kdbx` formatında saklanır; tüm yazımlar `flock` + geçici kopya + geri okuma doğrulaması + `0600` + `fsync` + atomik `os.replace` ile çakışma korumalıdır.
+- **Yerel kasa (Linux masaüstü):** Standart KeePassXC `.kdbx` formatında saklanır; tüm yazımlar dosya kilidi + geçici kopya + geri okuma doğrulaması + sahibine kısıtlı izin + `fsync` + atomik `os.replace` ile çakışma korumalıdır.
+- **Yerel kasa (Windows masaüstü):** Windows uygulaması `.kdbx` kullanmaz; kayıtları `%APPDATA%\Muhur\envelopes.json` içinde **tek tek `record_v1` zarfı** olarak (AES-256-GCM) tutar. Zarf anahtarı ana paroladan Argon2id ile türetilir ve senkron anahtarıyla aynıdır. ⚠ Bunun iki sonucu var: kasayı KeePassXC ile açamazsın ve ana parola kaybolursa **kurtarma yolu yoktur** — `vault.py` prototipindeki kurtarma anahtarı bu yolda kullanılmaz.
+- **İzinler:** POSIX'te `0600`/`0700` chmod ile verilir. Windows'ta `chmod` yalnızca salt-okunur bitini değiştirdiği için gizli dosyaların ACL'si devralmadan arındırılıp yalnız o kullanıcının SID'ine açılır (`platform_compat.restrict_to_owner`).
 - **Uçtan uca şifreli senkronizasyon (`record_v1`):**
   - Ana paroladan Argon2id (`libsodium`) ile 32 baytlık senkron anahtarı türetilir.
   - Her kayıt cihazda **AES-256-GCM** ile şifrelenir; `vault_id`, `record_id` ve `revision_id` AAD (Associated Authenticated Data) olarak bağlanır.
