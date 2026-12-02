@@ -18,16 +18,13 @@ targets:
     sources:
       - path: ParolaKasasiApp
       - path: Shared
+    info:
+      path: ParolaKasasiApp/Info.plist
     entitlements:
       path: ParolaKasasiApp/ParolaKasasi.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.metrohan.parolakasasi
-        INFOPLIST_KEY_CFBundleDisplayName: "Mühür"
-        INFOPLIST_KEY_NSFaceIDUsageDescription: "Mühür kasa kilidini Face ID ile açmak için kullanılır."
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking: YES
     dependencies:
       - target: CredentialProviderExtension
 
@@ -44,4 +41,3 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.metrohan.parolakasasi.autofill
-        INFOPLIST_KEY_NSFaceIDUsageDescription: "Otomatik doldurma için kasayı Face ID ile açar."

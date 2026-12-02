@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 @main
 struct ParolaKasasiApp: App {
@@ -93,7 +94,7 @@ final class VaultViewModel: ObservableObject {
 
     func copySecret(_ value: String) {
         UIPasteboard.general.setItems(
-            [[UIPasteboard.typeAutomatic: value]],
+            [[UTType.plainText.identifier: value]],
             options: [
                 .localOnly: true,
                 .expirationDate: Date().addingTimeInterval(20),

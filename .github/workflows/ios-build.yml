@@ -1,0 +1,81 @@
+name: Build iOS IPA (Muhur)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Build variant (sideload = free Apple ID / SideStore, full-autofill = paid Apple Developer)"
+        required: true
+        default: "sideload"
+        type: choice
+        options:
+          - sideload
+          - full-autofill
+  push:
+    branches: [main]
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/ios-build.yml"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        env:
+          VARIANT: ${{ inputs.variant || 'sideload' }}
+        run: |
+          if [ "$VARIANT" = "full-autofill" ]; then
+            xcodegen generate --spec project.yml
+          else
+            xcodegen generate --spec project-sideload.yml
+          fi
+
+      - name: Build unsigned iOS app
+        working-directory: ios-app
+        env:
+          VARIANT: ${{ inputs.variant || 'sideload' }}
+        run: |
+          if [ "$VARIANT" = "full-autofill" ]; then
+            PROJECT="ParolaKasasi.xcodeproj"
+            SCHEME="ParolaKasasi"
+          else
+            PROJECT="Muhur.xcodeproj"
+            SCHEME="Muhur"
+          fi
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: ios-app
+        env:
+          VARIANT: ${{ inputs.variant || 'sideload' }}
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          (cd dist && zip -qr "Muhur-${VARIANT}.ipa" Payload)
+          ls -lh "dist/Muhur-${VARIANT}.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Muhur-${{ inputs.variant || 'sideload' }}-ipa
+          path: ios-app/dist/Muhur-*.ipa
+          retention-days: 14
