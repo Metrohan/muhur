@@ -10,6 +10,7 @@ from autofill_bridge import (
     BridgeState,
     create_server,
     normalize_https_origin,
+    origin_match_kind,
     origins_match,
 )
 from biometric_unlock import VaultPrefs
@@ -30,6 +31,13 @@ class AutofillBridgeTests(unittest.TestCase):
         self.assertFalse(origins_match("https://github.com", "https://sub.github.com"))
         self.assertFalse(origins_match("https://github.com", "https://github.com:8443"))
 
+        self.assertEqual(origin_match_kind("https://github.com", "https://github.com/login"), "exact")
+        self.assertEqual(origin_match_kind("https://accounts.google.com", "https://mail.google.com"), "subdomain")
+        self.assertEqual(origin_match_kind("https://app.foo.com.tr", "https://login.foo.com.tr"), "subdomain")
+        self.assertIsNone(origin_match_kind("https://a.com.tr", "https://b.com.tr"))
+        self.assertIsNone(origin_match_kind("https://evil-google.com", "https://google.com"))
+        self.assertIsNone(origin_match_kind("https://10.0.0.1", "https://10.0.0.2"))
+
     def test_http_bridge_auth_cors_unlock_match_credential_and_lock(self):
         with TemporaryDirectory() as directory:
             fake_db = Path(directory) / "demo.kdbx"
@@ -47,6 +55,10 @@ class AutofillBridgeTests(unittest.TestCase):
                 db_reader=lambda _p, _pw, _kf: fake_entries,
                 db_snapshot=lambda p: p,
                 db_adder=lambda _p, _s, _pw, _kf, e: (fake_entries + [e], _s),
+                db_editor=lambda _p, _s, _pw, _kf, orig, upd: (
+                    [upd if e.title == orig.title else e for e in fake_entries],
+                    _s,
+                ),
             )
             server = create_server(state, host="127.0.0.1", port=0)
             port = server.server_address[1]
@@ -132,6 +144,21 @@ class AutofillBridgeTests(unittest.TestCase):
                 self.assertEqual(code, 200)
                 self.assertEqual(len(matched_new["matches"]), 1)
                 self.assertEqual(matched_new["matches"][0]["username"], "new-user@example.org")
+
+                # 8b. Subdomain match + update existing password
+                code, sub = call("POST", "/v1/match", {"origin": "https://portal.pieilab.com"})
+                self.assertEqual(code, 200)
+                self.assertEqual(len(sub["matches"]), 1)
+                self.assertEqual(sub["matches"][0]["match_type"], "subdomain")
+
+                code, upd = call("POST", "/v1/update", {
+                    "id": sub["matches"][0]["id"],
+                    "origin": "https://portal.pieilab.com",
+                    "username": "meto",
+                    "password": "pm-updated-secret-99",
+                })
+                self.assertEqual(code, 200)
+                self.assertTrue(upd["updated"])
 
                 # 9. Lock clears memory
                 code, _ = call("POST", "/v1/lock", {})

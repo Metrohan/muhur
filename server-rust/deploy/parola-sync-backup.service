@@ -1,0 +1,8 @@
+[Unit]
+Description=Mühür evnode günlük şifreli SQLite yedeği
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/parola-sync-backup.sh
+Nice=10
+IOSchedulingClass=idle

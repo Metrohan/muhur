@@ -65,6 +65,9 @@ public enum VaultCache {
                   var entry = try? decoder.decode(VaultEntry.self, from: plain) else {
                 continue
             }
+            if entry.deleted == true {
+                continue
+            }
             entry.recordId = recId
             result.append(entry)
         }

@@ -140,7 +140,13 @@ api.runtime.onMessage.addListener((msg, sender) => {
         if (matches.length === 1) {
           const c = await bridgeCall("POST", "/v1/credential", { id: matches[0].id, origin });
           if (c.status === 200) {
-            autoFill = { username: c.data.username || "", password: c.data.password || "", title: c.data.title };
+            autoFill = {
+              username: c.data.username || "",
+              password: c.data.password || "",
+              title: c.data.title,
+              totp: c.data.totp || "",
+              totp_remaining: c.data.totp_remaining || 0,
+            };
           }
         }
         return { ok: true, matches, autoFill };
@@ -149,7 +155,14 @@ api.runtime.onMessage.addListener((msg, sender) => {
       case "GET_CREDENTIAL": {
         const c = await bridgeCall("POST", "/v1/credential", { id: String(msg.id || ""), origin });
         if (c.status !== 200) return { ok: false, error: c.data.error || "Alınamadı." };
-        return { ok: true, username: c.data.username || "", password: c.data.password || "", title: c.data.title };
+        return {
+          ok: true,
+          username: c.data.username || "",
+          password: c.data.password || "",
+          title: c.data.title,
+          totp: c.data.totp || "",
+          totp_remaining: c.data.totp_remaining || 0,
+        };
       }
 
       case "STAGE_SAVE": {
@@ -157,23 +170,36 @@ api.runtime.onMessage.addListener((msg, sender) => {
         const password = String(msg.password || "");
         if (!password || password.length < 2) return { ok: false };
         const host = new URL(origin).hostname;
-        // Skip nagging if vault is already unlocked and has an entry with the exact same origin + username
+        let mode = "save";
+        let entryId = null;
+        let title = host;
+        // If vault is unlocked, detect either exact duplicate (skip) or changed password (offer update!)
         const m = await bridgeCall("POST", "/v1/match", { origin });
         if (m.status === 200 && Array.isArray(m.data.matches)) {
-          const dup = m.data.matches.find(
+          const existing = m.data.matches.find(
             (e) => (e.username || "").toLowerCase() === username.toLowerCase() && username !== ""
           );
-          if (dup) return { ok: true, skippedDuplicate: true };
+          if (existing) {
+            const cred = await bridgeCall("POST", "/v1/credential", { id: existing.id, origin });
+            if (cred.status === 200 && cred.data.password === password) {
+              return { ok: true, skippedDuplicate: true };
+            }
+            mode = "update";
+            entryId = existing.id;
+            title = existing.title || host;
+          }
         }
         pendingSaves.set(tabId, {
+          mode,
+          entryId,
           origin,
           host,
-          title: host,
+          title,
           username,
           password,
           createdAt: Date.now(),
         });
-        return { ok: true, staged: true, host, username };
+        return { ok: true, staged: true, mode, host, title, username };
       }
 
       case "GET_PENDING_SAVE": {
@@ -181,7 +207,13 @@ api.runtime.onMessage.addListener((msg, sender) => {
         if (!item) return { ok: true, pending: null };
         return {
           ok: true,
-          pending: { origin: item.origin, host: item.host, title: item.title, username: item.username },
+          pending: {
+            mode: item.mode || "save",
+            origin: item.origin,
+            host: item.host,
+            title: item.title,
+            username: item.username,
+          },
         };
       }
 
@@ -190,17 +222,25 @@ api.runtime.onMessage.addListener((msg, sender) => {
         if (!item) return { ok: false, error: "Kaydedilecek bekleyen bilgi süresi doldu." };
         const title = String(msg.title || item.title || item.host).trim();
         const username = String(msg.username ?? item.username).trim();
-        const res = await bridgeCall("POST", "/v1/save", {
-          origin: item.origin,
-          title,
-          username,
-          password: item.password,
-        });
+        const isUpdate = item.mode === "update" && item.entryId !== null;
+        const res = isUpdate
+          ? await bridgeCall("POST", "/v1/update", {
+              id: String(item.entryId),
+              origin: item.origin,
+              username,
+              password: item.password,
+            })
+          : await bridgeCall("POST", "/v1/save", {
+              origin: item.origin,
+              title,
+              username,
+              password: item.password,
+            });
         if (res.status !== 200 || !res.data.ok) {
           return { ok: false, error: res.data.error || "Kaydedilemedi." };
         }
         pendingSaves.delete(tabId);
-        return { ok: true, title: res.data.title };
+        return { ok: true, title: res.data.title, updated: Boolean(res.data.updated) };
       }
 
       case "DISMISS_SAVE": {

@@ -110,6 +110,7 @@ class PullResult:
     latest_seq: int
     total_revisions: int
     failed_decrypt: int
+    deleted_record_ids: frozenset[str] = frozenset()
 
 
 def derive_sync_key(master_password: str, vault_id: str) -> bytes:
@@ -135,6 +136,20 @@ def entry_payload_bytes(entry: Entry) -> bytes:
         "url": entry.url,
         "password": entry.password,
         "notes": entry.notes,
+        "uuid": entry.uuid,
+    }
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def entry_tombstone_bytes(entry: Entry) -> bytes:
+    obj = {
+        "deleted": True,
+        "title": "",
+        "group": "",
+        "username": "",
+        "url": "",
+        "password": "",
+        "notes": "",
         "uuid": entry.uuid,
     }
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -214,6 +229,13 @@ class RemoteSyncClient:
     def revoke_self(self) -> None:
         self._request("POST", "/v1/revoke-self", body={}, auth=True)
 
+    def list_devices(self) -> list[dict]:
+        _, data = self._request("GET", "/v1/devices", auth=True)
+        return list(data) if isinstance(data, list) else []
+
+    def revoke_device(self, device_id: str) -> None:
+        self._request("POST", "/v1/devices/revoke", body={"id": device_id.strip()}, auth=True)
+
     def push_entries(
         self,
         entries: list[Entry],
@@ -248,6 +270,31 @@ class RemoteSyncClient:
             pushed += 1
         return PushResult(pushed=pushed, skipped=skipped, latest_seq=latest_seq)
 
+    def push_tombstone(
+        self,
+        entry: Entry,
+        key: bytes,
+        vault_id: str,
+        pushed_revisions: dict[str, str],
+    ) -> int:
+        rec_id = entry_record_id(entry)
+        payload = entry_tombstone_bytes(entry)
+        rev_id = entry_revision_id(payload)
+        envelope = seal(key, payload, vault_id, rec_id, rev_id)
+        _, data = self._request(
+            "POST",
+            "/v1/append",
+            body={
+                "record": rec_id,
+                "revision": rev_id,
+                "envelope": b64encode(envelope).decode("ascii"),
+            },
+            auth=True,
+        )
+        seq = int((data or {}).get("seq") or 0)
+        pushed_revisions[rec_id] = rev_id
+        return seq
+
     def pull_entries(
         self,
         key: bytes,
@@ -257,6 +304,7 @@ class RemoteSyncClient:
     ) -> PullResult:
         cursor = after_seq
         entries: dict[str, Entry] = {}
+        deleted_ids: set[str] = set()
         total = 0
         failed = 0
         while True:
@@ -272,7 +320,13 @@ class RemoteSyncClient:
                 cursor = max(cursor, seq)
                 try:
                     raw = open_record(key, envelope, vault_id, rec_id, rev_id)
-                    entries[rec_id] = decode_entry_payload(raw)
+                    obj = json.loads(raw.decode("utf-8"))
+                    if isinstance(obj, dict) and obj.get("deleted") is True:
+                        entries.pop(rec_id, None)
+                        deleted_ids.add(rec_id)
+                    else:
+                        deleted_ids.discard(rec_id)
+                        entries[rec_id] = decode_entry_payload(raw)
                 except Exception:
                     failed += 1
             if len(batch) < 16:
@@ -281,4 +335,10 @@ class RemoteSyncClient:
             raise SyncError(
                 f"Sunucu geri sarma uyarısı: beklenen en az seq #{expected_min_seq}, sunucu #{cursor} döndürdü."
             )
-        return PullResult(entries=entries, latest_seq=cursor, total_revisions=total, failed_decrypt=failed)
+        return PullResult(
+            entries=entries,
+            latest_seq=cursor,
+            total_revisions=total,
+            failed_decrypt=failed,
+            deleted_record_ids=frozenset(deleted_ids),
+        )

@@ -82,3 +82,11 @@
 - `test_import_csv.py` (5 test): Apple Passwords BOM'lu CSV (`Title,URL,Username,Password,Notes,OTPAuth`), Chrome CSV, Apple Safari Export `.zip` bellek içi okuma, mükerrer filtreleme + başlık çakışması (`(2)`), gerçek `keepassxc-cli` KDBX içine atomik toplu ekleme ve ikinci içe aktarmada 0 mükerrer ekleme doğrulandı.
 - `zen-extension/build_xpi.py`: v0.2.2 (`dist/muhur-0.2.2.xpi`, 58.194 bayt) yeni sekizgen biyometrik Mühür PNG ikonlarıyla derlendi.
 - iOS `Assets.xcassets/AppIcon.appiconset/AppIcon.png` (1024×1024 RGB) + `CSVImporter.swift` + `ParolaKasasiApp.swift` `.fileImporter` eklendi; GitHub Actions `macos-15` derlemesiyle doğrulanacak.
+
+## 5'li paket: TOTP 2FA, evnode günlük yedek, Zen v0.3, Tombstone, Global Hızlı Arama (2026-12-02)
+
+- `test_totp.py`: 3/3 geçti (RFC 6238 SHA1 vektörü, Apple Passwords `TOTP: otpauth://...` not ayrıştırma, geçersiz URI reddi).
+- `evnode`: `parola-sync-backup.timer` `active`, canlı `parola-sync-backup.service` çalıştırması `~/.local/share/parola-sync/backups/sync-20261202-130449.db` (`0600`, 49.152 bayt) üretti.
+- `test_autofill_bridge.py`: alt alan adı eşleşmesi (`.com.tr` dahil, sahte domain ve IP reddi) + `POST /v1/update` doğrulandı; `dist/muhur-0.3.0.xpi` (58.530 bayt) derlendi; `parola-autofill-bridge.service` `active`.
+- `quick_search.py` + `desktop.py`: `py_compile` geçti; GNOME kısayolu `<Super><Alt>p` `gsettings` ile kaydedildi.
+- iOS (`TOTPGenerator.swift`, `RecordV1.swift`, `VaultCache.swift`, `ParolaKasasiApp.swift`): push sonrası GitHub Actions `macos-15` derlemesiyle doğrulanacak.

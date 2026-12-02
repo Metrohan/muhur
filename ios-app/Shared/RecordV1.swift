@@ -30,10 +30,11 @@ public struct VaultEntry: Codable, Identifiable, Equatable, Sendable {
     public let password: String
     public let notes: String
     public let uuid: String?
+    public let deleted: Bool?
     public var recordId: String?
 
     enum CodingKeys: String, CodingKey {
-        case title, group, username, url, password, notes, uuid
+        case title, group, username, url, password, notes, uuid, deleted
     }
 
     public init(
@@ -44,6 +45,7 @@ public struct VaultEntry: Codable, Identifiable, Equatable, Sendable {
         password: String,
         notes: String = "",
         uuid: String? = nil,
+        deleted: Bool? = nil,
         recordId: String? = nil
     ) {
         self.title = title
@@ -53,6 +55,7 @@ public struct VaultEntry: Codable, Identifiable, Equatable, Sendable {
         self.password = password
         self.notes = notes
         self.uuid = uuid
+        self.deleted = deleted
         self.recordId = recordId
     }
 

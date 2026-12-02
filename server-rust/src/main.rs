@@ -55,6 +55,14 @@ fn token(headers: &HeaderMap) -> Result<[u8; 32]> {
         .and_then(credential)
 }
 
+fn device_public_id(token_hash: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"parola-sync/device-id/v1:");
+    hasher.update(token_hash);
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn authorize(db: &Connection, token: &[u8]) -> Result<()> {
     let active: bool = db
         .query_row(
@@ -66,6 +74,11 @@ fn authorize(db: &Connection, token: &[u8]) -> Result<()> {
     if !active {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    let ts = now().unwrap_or(0);
+    let _ = db.execute(
+        "UPDATE devices SET last_seen_at=? WHERE token=?",
+        params![ts, token],
+    );
     Ok(())
 }
 
@@ -82,19 +95,51 @@ fn sequence<T>(db: &Db, action: impl FnOnce(&Connection) -> Result<T>) -> Result
 fn open_db(path: &Path) -> rusqlite::Result<Db> {
     let conn = Connection::open(path)?;
     conn.execute_batch("
-        CREATE TABLE IF NOT EXISTS devices (token BLOB PRIMARY KEY, active INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS devices (
+            token BLOB PRIMARY KEY,
+            active INTEGER NOT NULL,
+            id TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL DEFAULT 0,
+            last_seen_at INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS pairing (code BLOB PRIMARY KEY, creator BLOB NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS revisions (
             seq INTEGER PRIMARY KEY, revision TEXT NOT NULL UNIQUE, record TEXT NOT NULL, envelope BLOB NOT NULL
         );
     ")?;
+    for stmt in [
+        "ALTER TABLE devices ADD COLUMN id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE devices ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE devices ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE devices ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = conn.execute(stmt, []);
+    }
+    // Backfill public IDs for any pre-existing device rows
+    let missing: Vec<Vec<u8>> = {
+        let mut q = conn.prepare("SELECT token FROM devices WHERE id=''")?;
+        let rows = q.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for tok in missing {
+        let pub_id = device_public_id(&tok);
+        conn.execute("UPDATE devices SET id=? WHERE token=?", params![pub_id, tok])?;
+    }
     Ok(Arc::new(Mutex::new(conn)))
 }
 
-fn create_device(db: &Connection) -> Result<String> {
+fn create_device(db: &Connection, name: &str) -> Result<String> {
     let value = secret()?;
-    db.execute("INSERT INTO devices VALUES (?, 1)", [hash(&value)])
-        .map_err(internal)?;
+    let h = hash(&value);
+    let pub_id = device_public_id(&h);
+    let ts = now()?;
+    let clean_name: String = name.trim().chars().take(64).collect();
+    db.execute(
+        "INSERT INTO devices (token, active, id, name, created_at, last_seen_at) VALUES (?, 1, ?, ?, ?, ?)",
+        params![h, pub_id, clean_name, ts, ts],
+    )
+    .map_err(internal)?;
     Ok(value)
 }
 
@@ -116,6 +161,23 @@ struct Token {
 #[derive(Serialize, Deserialize)]
 struct Code {
     code: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DeviceInfo {
+    id: String,
+    name: String,
+    active: bool,
+    created_at: i64,
+    last_seen_at: i64,
+    is_current: bool,
+}
+
+#[derive(Deserialize)]
+struct DeviceIdInput {
+    id: String,
 }
 
 async fn pair(State(db): State<Db>, headers: HeaderMap) -> Result<Json<Code>> {
@@ -134,12 +196,13 @@ async fn pair(State(db): State<Db>, headers: HeaderMap) -> Result<Json<Code>> {
             params![hash(&code), creator, time + 300],
         )
         .map_err(internal)?;
-        Ok(Json(Code { code }))
+        Ok(Json(Code { code, name: None }))
     })
 }
 
 async fn join(State(db): State<Db>, Json(input): Json<Code>) -> Result<Json<Token>> {
     let code = credential(&input.code)?;
+    let dev_name = input.name.unwrap_or_default();
     sequence(&db, |conn| {
         let creator: Vec<u8> = conn
             .query_row(
@@ -154,8 +217,69 @@ async fn join(State(db): State<Db>, Json(input): Json<Code>) -> Result<Json<Toke
         conn.execute("DELETE FROM pairing WHERE code=?", [code])
             .map_err(internal)?;
         Ok(Json(Token {
-            token: create_device(conn)?,
+            token: create_device(conn, &dev_name)?,
         }))
+    })
+}
+
+async fn list_devices(State(db): State<Db>, headers: HeaderMap) -> Result<Json<Vec<DeviceInfo>>> {
+    let current = token(&headers)?;
+    let current_id = device_public_id(&current);
+    sequence(&db, |conn| {
+        authorize(conn, &current)?;
+        let mut q = conn
+            .prepare(
+                "SELECT id, name, active, created_at, last_seen_at FROM devices ORDER BY active DESC, last_seen_at DESC",
+            )
+            .map_err(internal)?;
+        let items = q
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let active_int: i64 = row.get(2)?;
+                Ok(DeviceInfo {
+                    is_current: id == current_id,
+                    id,
+                    name: row.get(1)?,
+                    active: active_int != 0,
+                    created_at: row.get(3)?,
+                    last_seen_at: row.get(4)?,
+                })
+            })
+            .map_err(internal)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(internal)?;
+        Ok(Json(items))
+    })
+}
+
+async fn revoke_device(
+    State(db): State<Db>,
+    headers: HeaderMap,
+    Json(input): Json<DeviceIdInput>,
+) -> Result<StatusCode> {
+    let caller = token(&headers)?;
+    let target_id = input.id.trim().to_lowercase();
+    if target_id.len() != 16 || !target_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    sequence(&db, |conn| {
+        authorize(conn, &caller)?;
+        let target_tok: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT token FROM devices WHERE id=?",
+                [&target_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(internal)?;
+        let Some(tok) = target_tok else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        conn.execute("UPDATE devices SET active=0 WHERE token=?", [&tok])
+            .map_err(internal)?;
+        conn.execute("DELETE FROM pairing WHERE creator=?", [&tok])
+            .map_err(internal)?;
+        Ok(StatusCode::NO_CONTENT)
     })
 }
 
@@ -333,7 +457,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 if exists {
                     return Err(StatusCode::CONFLICT);
                 }
-                create_device(conn)
+                create_device(conn, "bootstrap")
             })
             .map_err(|status| status.to_string())?;
             println!("{value}");
@@ -345,6 +469,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 .route("/v1/pair", post(pair))
                 .route("/v1/join", post(join))
                 .route("/v1/revoke-self", post(revoke))
+                .route("/v1/devices", get(list_devices))
+                .route("/v1/devices/revoke", post(revoke_device))
                 .route("/v1/append", post(append))
                 .route("/v1/pull", post(pull))
                 .layer(DefaultBodyLimit::max(96 * 1024))

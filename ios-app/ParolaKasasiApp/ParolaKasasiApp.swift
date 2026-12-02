@@ -147,6 +147,94 @@ final class VaultViewModel: ObservableObject {
         statusMessage = "“\(cleanTitle)” evnode'a şifreli gönderildi (seq #\(seq))"
     }
 
+    func updateAndPushEntry(
+        original: VaultEntry,
+        title: String,
+        username: String,
+        url: String,
+        password: String,
+        notes: String
+    ) async throws {
+        guard let key = activeKeyData else { throw KeychainError.notFound }
+        guard let token = KeychainStore.loadDeviceToken(), !cache.vaultId.isEmpty else {
+            throw SyncClientError.unauthorized
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, !password.isEmpty else {
+            throw RecordV1Error.invalidIdentity
+        }
+        let recId = original.recordId ?? RecordV1.recordId(for: original)
+        let updatedEntry = VaultEntry(
+            title: cleanTitle,
+            group: original.group,
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            url: url.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: password,
+            notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
+            uuid: original.uuid,
+            recordId: recId
+        )
+        let payload = try RecordV1.encodeEntry(updatedEntry)
+        let revId = RecordV1.sha256Hex32(payload)
+        let sealed = try RecordV1.seal(
+            keyData: key,
+            payload: payload,
+            vaultId: cache.vaultId,
+            recordId: recId,
+            revisionId: revId
+        )
+        let b64 = sealed.base64EncodedString()
+        let client = EvnodeSyncClient(baseURL: cache.serverURL, token: token)
+        let seq = try await client.append(record: recId, revision: revId, envelopeBase64: b64)
+
+        var updated = cache
+        updated.lastSeq = max(updated.lastSeq, seq)
+        updated.envelopes[recId] = CachedEnvelope(seq: seq, record: recId, revision: revId, envelope: b64)
+        try VaultCache.save(updated)
+        cache = updated
+        entries = VaultCache.decryptEntries(state: updated, keyData: key)
+        statusMessage = "“\(cleanTitle)” güncellendi (seq #\(seq))"
+    }
+
+    func deleteAndPushEntry(_ entry: VaultEntry) async throws {
+        guard let key = activeKeyData else { throw KeychainError.notFound }
+        guard let token = KeychainStore.loadDeviceToken(), !cache.vaultId.isEmpty else {
+            throw SyncClientError.unauthorized
+        }
+        let recId = entry.recordId ?? RecordV1.recordId(for: entry)
+        let tombstone = VaultEntry(
+            title: "",
+            group: "",
+            username: "",
+            url: "",
+            password: "",
+            notes: "",
+            uuid: entry.uuid,
+            deleted: true,
+            recordId: recId
+        )
+        let payload = try RecordV1.encodeEntry(tombstone)
+        let revId = RecordV1.sha256Hex32(payload)
+        let sealed = try RecordV1.seal(
+            keyData: key,
+            payload: payload,
+            vaultId: cache.vaultId,
+            recordId: recId,
+            revisionId: revId
+        )
+        let b64 = sealed.base64EncodedString()
+        let client = EvnodeSyncClient(baseURL: cache.serverURL, token: token)
+        let seq = try await client.append(record: recId, revision: revId, envelopeBase64: b64)
+
+        var updated = cache
+        updated.lastSeq = max(updated.lastSeq, seq)
+        updated.envelopes[recId] = CachedEnvelope(seq: seq, record: recId, revision: revId, envelope: b64)
+        try VaultCache.save(updated)
+        cache = updated
+        entries = VaultCache.decryptEntries(state: updated, keyData: key)
+        statusMessage = "“\(entry.title)” silindi ve evnode'a işlendi (seq #\(seq))"
+    }
+
     func importCSV(from fileURL: URL) async {
         guard let key = activeKeyData else {
             statusMessage = "Önce Face ID ile kasayı aç."
@@ -320,7 +408,7 @@ struct VaultListView: View {
         NavigationStack {
             List(filtered) { entry in
                 NavigationLink {
-                    EntryDetailView(entry: entry, onCopy: model.copySecret)
+                    EntryDetailView(entry: entry, model: model)
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.title).font(.headline)
@@ -470,18 +558,27 @@ struct AddEntryView: View {
 
 struct EntryDetailView: View {
     let entry: VaultEntry
-    let onCopy: (String) -> Void
+    @ObservedObject var model: VaultViewModel
+    @Environment(\.dismiss) private var dismiss
     @State private var reveal = false
+    @State private var showEdit = false
+    @State private var showDeleteConfirm = false
+    @State private var deleting = false
+
+    private var liveEntry: VaultEntry {
+        model.entries.first(where: { $0.id == entry.id }) ?? entry
+    }
 
     var body: some View {
+        let current = liveEntry
         Form {
             Section("Giriş bilgileri") {
-                LabeledContent("Kullanıcı adı", value: entry.username.isEmpty ? "—" : entry.username)
-                    .onTapGesture { if !entry.username.isEmpty { onCopy(entry.username) } }
+                LabeledContent("Kullanıcı adı", value: current.username.isEmpty ? "—" : current.username)
+                    .onTapGesture { if !current.username.isEmpty { model.copySecret(current.username) } }
                 HStack {
                     Text("Parola")
                     Spacer()
-                    Text(reveal ? entry.password : String(repeating: "•", count: 12))
+                    Text(reveal ? current.password : String(repeating: "•", count: 12))
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(.secondary)
                     Button {
@@ -490,12 +587,37 @@ struct EntryDetailView: View {
                         Image(systemName: reveal ? "eye.slash" : "eye")
                     }
                 }
-                LabeledContent("Site", value: entry.url.isEmpty ? "—" : entry.url)
+                LabeledContent("Site", value: current.url.isEmpty ? "—" : current.url)
+            }
+
+            if TOTPGenerator.extractURI(from: current.notes) != nil {
+                Section("Doğrulama kodu (2FA)") {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if let totp = TOTPGenerator.codeForNotes(current.notes, date: context.date) {
+                            HStack {
+                                Text(totp.formatted)
+                                    .font(.system(.title2, design: .monospaced).bold())
+                                    .foregroundStyle(Color(red: 0.204, green: 0.827, blue: 0.600))
+                                Spacer()
+                                Text("\(totp.remaining) sn")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(totp.remaining <= 5 ? .orange : .secondary)
+                                Button {
+                                    model.copySecret(totp.code)
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { model.copySecret(totp.code) }
+                        }
+                    }
+                }
             }
 
             Section {
                 Button {
-                    onCopy(entry.password)
+                    model.copySecret(current.password)
                 } label: {
                     Label("Parolayı kopyala (20 sn)", systemImage: "doc.on.doc")
                         .frame(maxWidth: .infinity)
@@ -503,13 +625,139 @@ struct EntryDetailView: View {
                 .buttonStyle(.borderedProminent)
             }
 
-            if !entry.notes.isEmpty {
+            if !current.notes.isEmpty {
                 Section("Notlar") {
-                    Text(entry.notes)
+                    Text(current.notes)
+                }
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Label(deleting ? "Siliniyor…" : "Kaydı sil", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                }
+                .disabled(deleting)
+            }
+        }
+        .navigationTitle(current.title)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Düzenle") { showEdit = true }
+            }
+        }
+        .sheet(isPresented: $showEdit) {
+            EditEntryView(entry: current, model: model)
+        }
+        .confirmationDialog(
+            "“\(current.title)” silinsin mi?",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Sil ve evnode'a işle", role: .destructive) {
+                deleting = true
+                Task {
+                    do {
+                        try await model.deleteAndPushEntry(current)
+                        dismiss()
+                    } catch {
+                        model.statusMessage = error.localizedDescription
+                    }
+                    deleting = false
+                }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        }
+    }
+}
+
+struct EditEntryView: View {
+    let entry: VaultEntry
+    @ObservedObject var model: VaultViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title: String
+    @State private var username: String
+    @State private var url: String
+    @State private var password: String
+    @State private var notes: String
+    @State private var errorMsg = ""
+    @State private var busy = false
+
+    init(entry: VaultEntry, model: VaultViewModel) {
+        self.entry = entry
+        self.model = model
+        _title = State(initialValue: entry.title)
+        _username = State(initialValue: entry.username)
+        _url = State(initialValue: entry.url)
+        _password = State(initialValue: entry.password)
+        _notes = State(initialValue: entry.notes)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Kaydı düzenle") {
+                    TextField("Başlık", text: $title)
+                    TextField("Kullanıcı adı", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Site adresi", text: $url)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    HStack {
+                        SecureField("Parola", text: $password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button {
+                            password = RecordV1.generatePassword(length: 20)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    TextField("Notlar", text: $notes, axis: .vertical)
+                        .lineLimit(2...5)
+                }
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg).foregroundStyle(.red).font(.caption)
+                    }
+                }
+
+                Section {
+                    Button(busy ? "Güncelleniyor…" : "Değişiklikleri kaydet") {
+                        busy = true
+                        errorMsg = ""
+                        Task {
+                            do {
+                                try await model.updateAndPushEntry(
+                                    original: entry,
+                                    title: title,
+                                    username: username,
+                                    url: url,
+                                    password: password,
+                                    notes: notes
+                                )
+                                dismiss()
+                            } catch {
+                                errorMsg = error.localizedDescription
+                            }
+                            busy = false
+                        }
+                    }
+                    .disabled(busy || title.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                }
+            }
+            .navigationTitle("Düzenle")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Vazgeç") { dismiss() }
                 }
             }
         }
-        .navigationTitle(entry.title)
     }
 }
 
@@ -523,10 +771,39 @@ struct PairingSetupView: View {
     @State private var syncKeyHex = ""
     @State private var errorMsg = ""
     @State private var busy = false
+    @State private var showScanner = false
+
+    private func applyPairingURI(_ raw: String) {
+        guard let comps = URLComponents(string: raw),
+              comps.scheme == "muhur",
+              comps.host == "pair",
+              let items = comps.queryItems
+        else {
+            errorMsg = "Geçersiz Mühür QR kodu."
+            return
+        }
+        let dict = Dictionary(uniqueKeysWithValues: items.compactMap { item in
+            item.value.map { (item.name, $0) }
+        })
+        if let u = dict["url"], !u.isEmpty { serverURL = u }
+        if let c = dict["code"], !c.isEmpty { pairingCode = c }
+        if let v = dict["vid"], !v.isEmpty { vaultId = v }
+        if let k = dict["key"], !k.isEmpty { syncKeyHex = k }
+        errorMsg = ""
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        showScanner = true
+                    } label: {
+                        Label("Masaüstünden QR Kod Tara", systemImage: "qrcode.viewfinder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 Section("evnode Sunucusu (NetBird açık olmalı)") {
                     TextField("Sunucu adresi", text: $serverURL)
                         .textInputAutocapitalization(.never)
@@ -574,6 +851,11 @@ struct PairingSetupView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Kapat") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showScanner) {
+                QRScannerSheet { uri in
+                    applyPairingURI(uri)
                 }
             }
         }

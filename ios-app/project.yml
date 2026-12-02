@@ -26,6 +26,7 @@ targets:
       properties:
         CFBundleDisplayName: "Mühür"
         NSFaceIDUsageDescription: "Mühür kasa kilidini Face ID ile açmak için kullanılır."
+        NSCameraUsageDescription: "Masaüstü Mühür eşleştirme QR kodunu taramak için kullanılır."
         UILaunchScreen: {}
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

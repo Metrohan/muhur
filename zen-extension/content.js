@@ -72,12 +72,34 @@
     }
   };
 
-  const applyFill = (target, username, password) => {
+  const showMiniToast = (text) => {
+    const host = document.createElement("div");
+    host.style.position = "fixed";
+    host.style.bottom = "20px";
+    host.style.right = "20px";
+    host.style.zIndex = "2147483647";
+    const sh = host.attachShadow({ mode: "closed" });
+    const el = document.createElement("div");
+    el.textContent = text;
+    el.style.cssText =
+      'font: 600 12.5px/1.4 system-ui,-apple-system,"Cantarell",sans-serif;background:#14171a;color:#34d399;border:1px solid rgba(16,185,129,0.45);border-radius:999px;padding:8px 14px;box-shadow:0 10px 28px rgba(0,0,0,0.45);';
+    sh.appendChild(el);
+    document.documentElement.appendChild(host);
+    setTimeout(() => host.remove(), 3500);
+  };
+
+  const applyFill = (target, username, password, totp = "", totpRemaining = 0) => {
     const { userInput, pwInputs } = findPairAround(target);
     if (userInput && username) setNativeValue(userInput, username);
     if (pwInputs.length && password) {
       setNativeValue(pwInputs[0], password);
       lastFilledPw = password;
+    }
+    if (totp) {
+      navigator.clipboard?.writeText(totp).then(
+        () => showMiniToast(`Mühür · 2FA kodu panoya kopyalandı (${totpRemaining || 30} sn)`),
+        () => {}
+      );
     }
     closePopover();
   };
@@ -224,7 +246,7 @@
         unlockBtn.textContent = "Parmağını sensöre dokundur…";
         const res = await api.runtime.sendMessage({ type: "UNLOCK_AND_MATCH" });
         if (res?.ok && res.autoFill) {
-          applyFill(input, res.autoFill.username, res.autoFill.password);
+          applyFill(input, res.autoFill.username, res.autoFill.password, res.autoFill.totp, res.autoFill.totp_remaining);
           return;
         }
         if (res?.ok) {
@@ -240,7 +262,7 @@
       if (autoTriggerFp && ctx.matches.length === 1) {
         const cred = await api.runtime.sendMessage({ type: "GET_CREDENTIAL", id: ctx.matches[0].id });
         if (cred?.ok) {
-          applyFill(input, cred.username, cred.password);
+          applyFill(input, cred.username, cred.password, cred.totp, cred.totp_remaining);
           return;
         }
       }
@@ -258,11 +280,11 @@
         col.append(t, u);
         const tag = document.createElement("span");
         tag.className = "pk-sub";
-        tag.textContent = "Doldur";
+        tag.textContent = m.match_type === "subdomain" ? "Alt alan · Doldur" : "Doldur";
         item.append(col, tag);
         item.addEventListener("click", async () => {
           const cred = await api.runtime.sendMessage({ type: "GET_CREDENTIAL", id: m.id });
-          if (cred?.ok) applyFill(input, cred.username, cred.password);
+          if (cred?.ok) applyFill(input, cred.username, cred.password, cred.totp, cred.totp_remaining);
         });
         box.appendChild(item);
       }
@@ -358,13 +380,19 @@
     const card = document.createElement("div");
     card.className = "pk-save";
 
+    const isUpdate = pending.mode === "update";
+
     const titleEl = document.createElement("div");
     titleEl.className = "pk-save-title";
-    titleEl.textContent = `${pending.host} için kaydet?`;
+    titleEl.textContent = isUpdate
+      ? `${pending.title || pending.host} parolasını güncelle?`
+      : `${pending.host} için kaydet?`;
 
     const subEl = document.createElement("div");
     subEl.className = "pk-save-sub";
-    subEl.textContent = "Yeni giriş bilgisi Mühür'e eklensin mi?";
+    subEl.textContent = isUpdate
+      ? "Mevcut kaydın parolası değişmiş; Mühür güncellensin mi?"
+      : "Yeni giriş bilgisi Mühür'e eklensin mi?";
 
     const userField = document.createElement("input");
     userField.className = "pk-save-input";
@@ -377,7 +405,7 @@
     const okBtn = document.createElement("button");
     okBtn.type = "button";
     okBtn.className = "pk-ok";
-    okBtn.textContent = "Parmak iziyle kaydet";
+    okBtn.textContent = isUpdate ? "Parmak iziyle güncelle" : "Parmak iziyle kaydet";
 
     const noBtn = document.createElement("button");
     noBtn.type = "button";
@@ -393,8 +421,10 @@
         username: userField.value.trim(),
       });
       if (res?.ok) {
-        subEl.textContent = "Kasaya güvenli biçimde kaydedildi.";
-        okBtn.textContent = "Kaydedildi";
+        subEl.textContent = res.updated
+          ? "Mevcut kayıt güvenle güncellendi."
+          : "Kasaya güvenli biçimde kaydedildi.";
+        okBtn.textContent = res.updated ? "Güncellendi" : "Kaydedildi";
         setTimeout(closeSaveBanner, 1400);
       } else {
         okBtn.disabled = false;

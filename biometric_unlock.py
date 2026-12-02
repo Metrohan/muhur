@@ -74,7 +74,13 @@ class VaultPrefs:
 
 
 def store_vault_secret(vault_path: Path, master_password: str) -> None:
-    """Store vault master password in GNOME Keyring (SecretService)."""
+    """Store vault master password in TPM2+polkit (if installed) or GNOME Keyring."""
+    try:
+        from tpm_polkit import is_tpm_polkit_installed, tpm_store_secret
+        if is_tpm_polkit_installed() and tpm_store_secret(vault_path, master_password):
+            return
+    except Exception:
+        pass
     resolved = str(vault_path.resolve())
     label = f"Mühür · {vault_path.name}"
     Secret.password_store_sync(
@@ -88,7 +94,15 @@ def store_vault_secret(vault_path: Path, master_password: str) -> None:
 
 
 def lookup_vault_secret(vault_path: Path) -> str | None:
-    """Retrieve vault master password from GNOME Keyring if present."""
+    """Retrieve vault master password from TPM2+polkit (if installed) or GNOME Keyring."""
+    try:
+        from tpm_polkit import is_tpm_polkit_installed, tpm_lookup_secret
+        if is_tpm_polkit_installed():
+            val = tpm_lookup_secret(vault_path)
+            if val is not None:
+                return val
+    except Exception:
+        pass
     resolved = str(vault_path.resolve())
     try:
         return Secret.password_lookup_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)
@@ -97,7 +111,13 @@ def lookup_vault_secret(vault_path: Path) -> str | None:
 
 
 def clear_vault_secret(vault_path: Path) -> None:
-    """Remove stored vault master password and fast cache key from GNOME Keyring."""
+    """Remove stored vault master password from TPM2+polkit, GNOME Keyring, and fast cache."""
+    try:
+        from tpm_polkit import is_tpm_polkit_installed, tpm_clear_secret
+        if is_tpm_polkit_installed():
+            tpm_clear_secret(vault_path)
+    except Exception:
+        pass
     resolved = str(vault_path.resolve())
     try:
         Secret.password_clear_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)

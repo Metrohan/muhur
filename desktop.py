@@ -27,7 +27,11 @@ from fast_cache import (  # noqa: E402
     save_fast_cache,
 )
 
+from emergency_kit import create_encrypted_kdbx_backup, write_emergency_kit  # noqa: E402
 from import_csv import import_csv_into_kdbx  # noqa: E402
+from qr_code import build_pairing_uri, render_qr_png  # noqa: E402
+from security_audit import audit_entries, audit_hibp_entries  # noqa: E402
+from totp import totp_for_notes  # noqa: E402
 from kdbx_sync import (  # noqa: E402
     ChangeStatus,
     KdbxConflictError,
@@ -613,6 +617,14 @@ class VaultWindow(Adw.ApplicationWindow):
         import_btn.connect("clicked", lambda *_: self.pick_import_csv())
         content_header.pack_start(import_btn)
 
+        audit_btn = Gtk.Button(tooltip_text="Parola sağlık raporu, sızıntı taraması ve Acil Durum Kiti")
+        audit_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        audit_box.append(Gtk.Image.new_from_icon_name("security-high-symbolic"))
+        audit_box.append(Gtk.Label(label="Güvenlik"))
+        audit_btn.set_child(audit_box)
+        audit_btn.connect("clicked", lambda *_: self.open_security_audit_dialog())
+        content_header.pack_start(audit_btn)
+
         lock_btn = Gtk.Button(tooltip_text="Kasayı kilitle (Ctrl+L)")
         lock_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         lock_box.append(Gtk.Image.new_from_icon_name("system-lock-screen-symbolic"))
@@ -748,6 +760,16 @@ class VaultWindow(Adw.ApplicationWindow):
         self.pass_row.add_suffix(self.copy_pass_small_btn)
         cred_group.add(self.pass_row)
 
+        self.totp_row = Adw.ActionRow(title="Doğrulama kodu (2FA)", subtitle="—")
+        self.totp_row.add_css_class("mono-secret")
+        self.totp_row.set_visible(False)
+        self.copy_totp_btn = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="2FA kodunu kopyala")
+        self.copy_totp_btn.add_css_class("flat")
+        self.copy_totp_btn.set_valign(Gtk.Align.CENTER)
+        self.copy_totp_btn.connect("clicked", lambda *_: self._copy_totp())
+        self.totp_row.add_suffix(self.copy_totp_btn)
+        cred_group.add(self.totp_row)
+
         self.url_row = Adw.ActionRow(title="Site adresi", subtitle="—")
         self.url_row.set_subtitle_selectable(True)
         self.copy_url_btn = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Adresi kopyala")
@@ -800,7 +822,7 @@ class VaultWindow(Adw.ApplicationWindow):
             self.open_unlock_dialog(Path(gfile.get_path()))
 
     def pick_import_csv(self):
-        if not self.vault_path or not self.snapshot:
+        if not self.source or not self.snapshot:
             self._show_toast("Önce bir kasa aç.", timeout=4)
             return
         dialog = Gtk.FileDialog(title="Apple Passwords / CSV veya Safari ZIP seç")
@@ -823,26 +845,21 @@ class VaultWindow(Adw.ApplicationWindow):
         if not gfile or not gfile.get_path():
             return
         import_path = Path(gfile.get_path())
-        vault = self.vault_path
+        vault = self.source
         snap = self.snapshot
-        pw = self.master_password
         kf = self.key_file
         existing = list(self.entries)
         if not vault or not snap:
+            return
+        pw = lookup_vault_secret(vault) or ""
+        if not pw and kf is None:
+            self._show_toast("CSV içe aktarmak için parmak izi/Keyring kaydı gerekli.", timeout=5)
             return
 
         self._show_toast(f"{import_path.name} içe aktarılıyor…", timeout=4)
 
         def worker():
-            summary = import_csv_into_kdbx(vault, snap, pw, kf, existing, import_path)
-            if summary.imported > 0:
-                try:
-                    cache_key = get_or_create_cache_key(vault)
-                    if cache_key:
-                        save_fast_cache(vault, summary.snapshot.sha256, summary.entries, cache_key)
-                except Exception:
-                    pass
-            return summary
+            return import_csv_into_kdbx(vault, snap, pw, kf, existing, import_path)
 
         fut = self.executor.submit(worker)
 
@@ -863,15 +880,19 @@ class VaultWindow(Adw.ApplicationWindow):
                 if summary.imported > 0:
                     self.entries = summary.entries
                     self.snapshot = summary.snapshot
-                    self._rebuild_group_chips()
+                    self._refresh_fast_cache()
+                    self.sidebar_title.set_subtitle(f"{len(self.entries)} kayıt")
+                    self._set_sync_ok()
+                    self._refresh_group_chips()
                     self._refresh_list()
-                    self._refresh_meta()
                     self._show_toast(
                         f"{summary.source_format}: {summary.imported} kayıt eklendi "
                         f"({summary.skipped_duplicates} mükerrer atlandı). "
                         f"Düz metin dosyayı silmeyi unutma.",
                         timeout=7,
                     )
+                    if self.prefs.auto_sync_evnode and pw:
+                        self._background_evnode_sync(list(self.entries), pw)
                 else:
                     self._show_toast(
                         f"{summary.source_format}: yeni kayıt yok "
@@ -1077,6 +1098,37 @@ class VaultWindow(Adw.ApplicationWindow):
         try:
             cache_key = get_or_create_cache_key(self.source)
             save_fast_cache(self.source, self.snapshot.sha256, self.entries, cache_key)
+            self._notify_bridge_session("unlock")
+        except Exception:
+            pass
+
+    def _notify_bridge_session(self, action: str):
+        """Mirror unlock/lock state to local Zen autofill bridge (127.0.0.1:8733)."""
+        token_file = Path.home() / ".config" / "parola-kasasi" / "bridge.token"
+        if not token_file.exists():
+            return
+
+        def worker():
+            try:
+                import json as _json
+                from urllib.request import Request as _Req, urlopen as _open
+                token = token_file.read_text(encoding="utf-8").strip()
+                if len(token) < 32:
+                    return
+                body = _json.dumps({"action": action}).encode("utf-8")
+                req = _Req(
+                    "http://127.0.0.1:8733/v1/sync-session",
+                    data=body,
+                    headers={"Content-Type": "application/json", "X-Parola-Token": token},
+                    method="POST",
+                )
+                with _open(req, timeout=1.0):
+                    pass
+            except Exception:
+                pass
+
+        try:
+            self.executor.submit(worker)
         except Exception:
             pass
 
@@ -1095,7 +1147,7 @@ class VaultWindow(Adw.ApplicationWindow):
             push_res = client.push_entries(entries, key, cfg.vault_id, cfg.pushed_revisions)
             pull_res = client.pull_entries(key, cfg.vault_id, after_seq=0, expected_min_seq=cfg.last_seq)
             merge_res = None
-            if source and snap and pull_res.entries:
+            if source and snap and (pull_res.entries or pull_res.deleted_record_ids):
                 merge_res = safe_merge_remote_entries(
                     source,
                     snap,
@@ -1106,6 +1158,7 @@ class VaultWindow(Adw.ApplicationWindow):
                     cfg.pushed_revisions,
                     entry_record_id,
                     lambda e: entry_revision_id(entry_payload_bytes(e)),
+                    deleted_record_ids=pull_res.deleted_record_ids,
                 )
                 for e in merge_res.entries:
                     cfg.pushed_revisions[entry_record_id(e)] = entry_revision_id(entry_payload_bytes(e))
@@ -1128,6 +1181,7 @@ class VaultWindow(Adw.ApplicationWindow):
                 if merge_res is not None and merge_res.changed_count > 0 and self.source == source:
                     self.entries = merge_res.entries
                     self.snapshot = merge_res.snapshot
+                    self._refresh_fast_cache()
                     self.sidebar_title.set_subtitle(f"{len(self.entries)} kayıt")
                     self._set_sync_ok()
                     self._refresh_group_chips()
@@ -1372,7 +1426,70 @@ class VaultWindow(Adw.ApplicationWindow):
             fut.add_done_callback(done)
 
         gen_pair_btn.connect("clicked", make_code)
+
+        qr_btn = Gtk.Button(label="QR göster", tooltip_text="iPhone kamerasıyla tek hamlede eşleştir (5 dk)")
+        qr_btn.set_valign(Gtk.Align.CENTER)
+
+        def show_qr(*_):
+            cfg.server_url = url_row.get_text().strip().rstrip("/")
+            master_pw = pw_row.get_text() or (lookup_vault_secret(self.source) if self.source else "")
+            if not master_pw:
+                self._show_toast("QR üretmek için üstteki senkron ana parolasını gir.", timeout=4)
+                return
+            qr_btn.set_sensitive(False)
+
+            def worker():
+                token = cfg.read_token()
+                code = RemoteSyncClient(cfg.server_url, token).create_pairing_code()
+                key_hex = derive_sync_key(master_pw, cfg.vault_id).hex()
+                uri = build_pairing_uri(cfg.server_url, code, cfg.vault_id, key_hex)
+                return render_qr_png(uri, scale=5, border=4)
+
+            fut = self.executor.submit(worker)
+
+            def done(_f):
+                def on_ui():
+                    qr_btn.set_sensitive(True)
+                    try:
+                        png_bytes = fut.result()
+                    except (SyncError, ValueError) as error:
+                        self._show_toast(str(error), timeout=5)
+                        return False
+                    qr_dialog = Adw.Dialog()
+                    qr_dialog.set_title("iPhone QR Eşleştirme (5 dk)")
+                    qr_dialog.set_content_width(360)
+                    tb = Adw.ToolbarView()
+                    tb.add_top_bar(Adw.HeaderBar())
+                    col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+                    col.set_margin_top(16)
+                    col.set_margin_bottom(20)
+                    col.set_margin_start(20)
+                    col.set_margin_end(20)
+                    texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(png_bytes))
+                    pic = Gtk.Picture.new_for_paintable(texture)
+                    pic.set_size_request(280, 280)
+                    pic.set_halign(Gtk.Align.CENTER)
+                    col.append(pic)
+                    hint = Gtk.Label(
+                        label="iPhone'da Mühür → Eşleştir → Masaüstünden QR Kod Tara.\nKod tek kullanımlıktır ve 5 dk sonra geçersiz olur."
+                    )
+                    hint.set_wrap(True)
+                    hint.set_justify(Gtk.Justification.CENTER)
+                    hint.add_css_class("caption")
+                    hint.add_css_class("dim-label")
+                    col.append(hint)
+                    tb.set_content(col)
+                    qr_dialog.set_child(tb)
+                    qr_dialog.present(self)
+                    return False
+
+                GLib.idle_add(on_ui)
+
+            fut.add_done_callback(done)
+
+        qr_btn.connect("clicked", show_qr)
         pair_row.add_suffix(copy_code_btn)
+        pair_row.add_suffix(qr_btn)
         pair_row.add_suffix(gen_pair_btn)
         pair_group.add(pair_row)
 
@@ -1416,6 +1533,90 @@ class VaultWindow(Adw.ApplicationWindow):
         pair_group.add(join_row)
         box.append(pair_group)
 
+        # 4. Connected devices list + remote revoke
+        devices_group = Adw.PreferencesGroup(
+            title="Bağlı cihazlar",
+            description="Kayıp veya eski bir cihazı tek tıkla iptal edebilirsin.",
+        )
+        devices_rows: list[Gtk.Widget] = []
+
+        def refresh_devices(*_):
+            cfg.server_url = url_row.get_text().strip().rstrip("/")
+
+            def worker():
+                token = cfg.read_token()
+                return RemoteSyncClient(cfg.server_url, token, timeout=5.0).list_devices()
+
+            fut = self.executor.submit(worker)
+
+            def done(_f):
+                def on_ui():
+                    for r in devices_rows:
+                        devices_group.remove(r)
+                    devices_rows.clear()
+                    try:
+                        devices = fut.result()
+                    except Exception:
+                        r = Adw.ActionRow(title="Cihaz listesi alınamadı", subtitle="Sunucu sürümünü veya bağlantıyı kontrol et.")
+                        devices_group.add(r)
+                        devices_rows.append(r)
+                        return False
+                    if not devices:
+                        r = Adw.ActionRow(title="Kayıtlı cihaz yok")
+                        devices_group.add(r)
+                        devices_rows.append(r)
+                        return False
+                    from datetime import datetime
+                    for dev in devices:
+                        dev_id = str(dev.get("id") or "")
+                        name = str(dev.get("name") or "") or f"Cihaz {dev_id[:8]}"
+                        active = bool(dev.get("active"))
+                        is_cur = bool(dev.get("is_current"))
+                        seen_ts = int(dev.get("last_seen_at") or 0)
+                        seen_str = datetime.fromtimestamp(seen_ts).strftime("%Y-%m-%d %H:%M") if seen_ts else "—"
+                        label = f"{name} (bu cihaz)" if is_cur else name
+                        sub = f"ID: {dev_id[:8]} · {'Aktif' if active else 'İptal edildi'} · Son görülme: {seen_str}"
+                        row = Adw.ActionRow(title=label, subtitle=sub)
+                        if active and not is_cur:
+                            rev_btn = Gtk.Button(label="İptal et")
+                            rev_btn.add_css_class("destructive-action")
+                            rev_btn.set_valign(Gtk.Align.CENTER)
+
+                            def do_revoke(_b, target_id=dev_id, target_name=name):
+                                _b.set_sensitive(False)
+
+                                def r_work():
+                                    RemoteSyncClient(cfg.server_url, cfg.read_token(), timeout=5.0).revoke_device(target_id)
+
+                                rf = self.executor.submit(r_work)
+
+                                def r_done(_rf):
+                                    def r_ui():
+                                        try:
+                                            rf.result()
+                                            self._show_toast(f"“{target_name}” iptal edildi", timeout=4)
+                                            refresh_devices()
+                                        except Exception as err:
+                                            _b.set_sensitive(True)
+                                            self._show_toast(str(err), timeout=5)
+                                        return False
+                                    GLib.idle_add(r_ui)
+
+                                rf.add_done_callback(r_done)
+
+                            rev_btn.connect("clicked", do_revoke)
+                            row.add_suffix(rev_btn)
+                        devices_group.add(row)
+                        devices_rows.append(row)
+                    return False
+
+                GLib.idle_add(on_ui)
+
+            fut.add_done_callback(done)
+
+        box.append(devices_group)
+        refresh_devices()
+
         scroll.set_child(box)
         toolbar.set_content(scroll)
         dialog.set_child(toolbar)
@@ -1445,11 +1646,48 @@ class VaultWindow(Adw.ApplicationWindow):
         box.set_margin_end(20)
 
         entry_group = Adw.PreferencesGroup(title="Kayıt bilgileri")
+
+        kind_model = Gtk.StringList.new([
+            "Giriş / Site",
+            "Kredi Kartı",
+            "SSH / API Anahtarı",
+            "Güvenli Not",
+        ])
+        kind_row = Adw.ComboRow(title="Kayıt türü", model=kind_model)
         title_row = Adw.EntryRow(title="Başlık")
         user_row = Adw.EntryRow(title="Kullanıcı adı")
         url_row = Adw.EntryRow(title="Site adresi (https://…)")
         pw_row = Adw.PasswordEntryRow(title="Kayıt parolası")
         notes_row = Adw.EntryRow(title="Notlar (isteğe bağlı)")
+
+        def on_kind_changed(*_):
+            idx = kind_row.get_selected()
+            if idx == 1:  # Kredi Kartı
+                title_row.set_title("Kart adı (ör. İş Bankası Visa)")
+                user_row.set_title("Kart numarası")
+                url_row.set_title("Son kullanma (AA/YY) · Kart sahibi")
+                pw_row.set_title("CVV / PIN")
+                notes_row.set_title("Ek notlar / IBAN")
+            elif idx == 2:  # SSH / API Anahtarı
+                title_row.set_title("Anahtar / Servis adı (ör. OpenAI API)")
+                user_row.set_title("Hesap / Sunucu / Key ID")
+                url_row.set_title("Endpoint veya Host")
+                pw_row.set_title("Gizli anahtar / Token")
+                notes_row.set_title("Yetkiler / Bitiş tarihi")
+            elif idx == 3:  # Güvenli Not
+                title_row.set_title("Not başlığı")
+                user_row.set_title("Kategori / Etiket")
+                url_row.set_title("İlgili bağlantı (isteğe bağlı)")
+                pw_row.set_title("Gizli içerik / Kurtarma kodu")
+                notes_row.set_title("Açıklama")
+            else:
+                title_row.set_title("Başlık")
+                user_row.set_title("Kullanıcı adı")
+                url_row.set_title("Site adresi (https://…)")
+                pw_row.set_title("Kayıt parolası")
+                notes_row.set_title("Notlar (isteğe bağlı)")
+
+        kind_row.connect("notify::selected", on_kind_changed)
 
         gen_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Güçlü parola üret (20 karakter)")
         gen_btn.add_css_class("flat")
@@ -1457,7 +1695,7 @@ class VaultWindow(Adw.ApplicationWindow):
         gen_btn.connect("clicked", lambda *_: pw_row.set_text(generate_password(20)))
         pw_row.add_suffix(gen_btn)
 
-        for r in (title_row, user_row, url_row, pw_row, notes_row):
+        for r in (kind_row, title_row, user_row, url_row, pw_row, notes_row):
             entry_group.add(r)
         box.append(entry_group)
 
@@ -1821,9 +2059,9 @@ class VaultWindow(Adw.ApplicationWindow):
             return
         self._show_toast("Kayıt siliniyor…", timeout=2)
         future = self.executor.submit(safe_delete_in_place, source, snap, master_pw, key_file, entry)
-        future.add_done_callback(lambda _f: GLib.idle_add(self._finish_delete, future, entry.title))
+        future.add_done_callback(lambda _f: GLib.idle_add(self._finish_delete, future, entry, master_pw))
 
-    def _finish_delete(self, future, title: str):
+    def _finish_delete(self, future, entry: Entry, master_pw: str):
         try:
             entries, new_snap = future.result()
         except KdbxConflictError as conflict:
@@ -1841,9 +2079,30 @@ class VaultWindow(Adw.ApplicationWindow):
         self._refresh_fast_cache()
         self._refresh_group_chips()
         self._refresh_list()
-        self._show_toast(f"“{title}” silindi")
+        self._show_toast(f"“{entry.title}” silindi")
         self._extend_lock_timer()
+        if self.prefs.auto_sync_evnode and master_pw:
+            self._push_tombstone_bg(entry, master_pw)
         return False
+
+    def _push_tombstone_bg(self, entry: Entry, master_pw: str):
+        cfg = SyncConfig.load()
+        if not Path(cfg.token_file).exists():
+            return
+
+        def worker():
+            try:
+                client = RemoteSyncClient(cfg.server_url, cfg.read_token(), timeout=5.0)
+                if not client.health():
+                    return
+                key = derive_sync_key(master_pw, cfg.vault_id)
+                seq = client.push_tombstone(entry, key, cfg.vault_id, cfg.pushed_revisions)
+                cfg.last_seq = max(cfg.last_seq, seq)
+                cfg.save()
+            except Exception:
+                pass
+
+        self.executor.submit(worker)
 
     # --- List, Group Filter & Detail Rendering ---
 
@@ -1984,6 +2243,7 @@ class VaultWindow(Adw.ApplicationWindow):
         self.copy_user_btn.set_sensitive(bool(entry.username))
 
         self._update_password_row()
+        self._update_totp_row()
         self.primary_copy_btn.set_sensitive(bool(entry.password))
         self.copy_pass_small_btn.set_sensitive(bool(entry.password))
 
@@ -2003,6 +2263,42 @@ class VaultWindow(Adw.ApplicationWindow):
             )
 
         self.detail_stack.set_visible_child_name("detail")
+
+    def _update_totp_row(self):
+        entry = self.selected_entry
+        if not entry:
+            self.totp_row.set_visible(False)
+            return
+        code = totp_for_notes(entry.notes)
+        if code is None:
+            self.totp_row.set_visible(False)
+            return
+        self.totp_row.set_subtitle(f"{code.formatted}  ·  {code.remaining} sn")
+        self.totp_row.set_visible(True)
+        if not getattr(self, "_totp_timer_id", None):
+            self._totp_timer_id = GLib.timeout_add_seconds(1, self._tick_totp)
+
+    def _tick_totp(self) -> bool:
+        if not self.selected_entry or not self.totp_row.get_visible():
+            self._totp_timer_id = None
+            return False
+        code = totp_for_notes(self.selected_entry.notes)
+        if code is None:
+            self.totp_row.set_visible(False)
+            self._totp_timer_id = None
+            return False
+        self.totp_row.set_subtitle(f"{code.formatted}  ·  {code.remaining} sn")
+        return True
+
+    def _copy_totp(self):
+        if not self.selected_entry:
+            return
+        code = totp_for_notes(self.selected_entry.notes)
+        if not code:
+            return
+        Gdk.Display.get_default().get_clipboard().set(code.code)
+        self._show_toast(f"2FA kodu kopyalandı ({code.remaining} sn geçerli)", timeout=3)
+        self._extend_lock_timer()
 
     def _update_password_row(self):
         entry = self.selected_entry
@@ -2125,8 +2421,187 @@ class VaultWindow(Adw.ApplicationWindow):
         toast.set_timeout(timeout)
         self.toast_overlay.add_toast(toast)
 
+    def open_security_audit_dialog(self):
+        if not self.source:
+            self._show_toast("Önce bir kasa aç.", timeout=4)
+            return
+        report = audit_entries(self.entries)
+        dialog = Adw.Dialog()
+        dialog.set_title("Güvenlik Raporu ve Yedek")
+        dialog.set_content_width(500)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_height(True)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        box.set_margin_top(16)
+        box.set_margin_bottom(24)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+
+        # 1. Summary score
+        sum_group = Adw.PreferencesGroup(title="Kasa sağlık özeti")
+        score_row = Adw.ActionRow(
+            title=f"Güvenlik puanı: {report.score} / 100",
+            subtitle=(
+                f"{report.total} kayıt · {len(report.weak)} zayıf · "
+                f"{len(report.reused)} tekrarlanan grup · {report.totp_count} adet 2FA"
+            ),
+        )
+        sum_group.add(score_row)
+        box.append(sum_group)
+
+        def jump_to(title: str):
+            dialog.close()
+            self.active_group = None
+            self.search_entry.set_text("")
+            self._refresh_list(select_title=title)
+
+        # 2. Weak passwords
+        if report.weak:
+            weak_group = Adw.PreferencesGroup(title=f"Zayıf parolalar ({len(report.weak)})")
+            for finding in report.weak[:15]:
+                row = Adw.ActionRow(
+                    title=finding.entry.title,
+                    subtitle=" · ".join(finding.reasons),
+                )
+                go = Gtk.Button(label="Aç")
+                go.set_valign(Gtk.Align.CENTER)
+                go.connect("clicked", lambda *_, t=finding.entry.title: jump_to(t))
+                row.add_suffix(go)
+                weak_group.add(row)
+            box.append(weak_group)
+
+        # 3. Reused passwords
+        if report.reused:
+            reuse_group = Adw.PreferencesGroup(title=f"Tekrar kullanılan parolalar ({len(report.reused)} grup)")
+            for grp in report.reused[:10]:
+                names = ", ".join(e.title for e in grp.entries[:4])
+                if len(grp.entries) > 4:
+                    names += f" +{len(grp.entries) - 4}"
+                row = Adw.ActionRow(
+                    title=f"{len(grp.entries)} kayıt aynı parolayı paylaşıyor",
+                    subtitle=names,
+                )
+                go = Gtk.Button(label="İlkini aç")
+                go.set_valign(Gtk.Align.CENTER)
+                go.connect("clicked", lambda *_, t=grp.entries[0].title: jump_to(t))
+                row.add_suffix(go)
+                reuse_group.add(row)
+            box.append(reuse_group)
+
+        # 4. Opt-in HIBP k-anonymity breach check
+        hibp_group = Adw.PreferencesGroup(
+            title="Sızıntı taraması (HIBP k-anonymity)",
+            description="Parolanın SHA-1 özetinin yalnız ilk 5 karakteri gönderilir; parolan asla dışarı çıkmaz.",
+        )
+        hibp_row = Adw.ActionRow(title="Have I Been Pwned kontrolü", subtitle="İsteğe bağlı çevrimiçi tarama")
+        hibp_btn = Gtk.Button(label="Tara")
+        hibp_btn.set_valign(Gtk.Align.CENTER)
+        hibp_result_rows: list[Gtk.Widget] = []
+
+        def run_hibp(*_):
+            hibp_btn.set_sensitive(False)
+            hibp_row.set_subtitle("Taranıyor…")
+            entries_copy = list(self.entries)
+            fut = self.executor.submit(audit_hibp_entries, entries_copy)
+
+            def done(_f):
+                def on_ui():
+                    hibp_btn.set_sensitive(True)
+                    for r in hibp_result_rows:
+                        hibp_group.remove(r)
+                    hibp_result_rows.clear()
+                    try:
+                        hits = fut.result()
+                    except Exception as err:
+                        hibp_row.set_subtitle(str(err))
+                        return False
+                    if not hits:
+                        hibp_row.set_subtitle("Temiz · Bilinen sızıntılarda eşleşme bulunamadı.")
+                        return False
+                    hibp_row.set_subtitle(f"Uyarı: {len(hits)} kayıt bilinen veri sızıntılarında görünüyor!")
+                    for entry, count in hits[:12]:
+                        r = Adw.ActionRow(title=entry.title, subtitle=f"Sızıntı sayısı: {count:,}")
+                        go = Gtk.Button(label="Aç")
+                        go.set_valign(Gtk.Align.CENTER)
+                        go.connect("clicked", lambda *_, t=entry.title: jump_to(t))
+                        r.add_suffix(go)
+                        hibp_group.add(r)
+                        hibp_result_rows.append(r)
+                    return False
+
+                GLib.idle_add(on_ui)
+
+            fut.add_done_callback(done)
+
+        hibp_btn.connect("clicked", run_hibp)
+        hibp_row.add_suffix(hibp_btn)
+        hibp_group.add(hibp_row)
+        box.append(hibp_group)
+
+        # 5. Emergency Kit & Encrypted Backup
+        bak_group = Adw.PreferencesGroup(title="Acil Durum Kiti ve Yedek")
+        kit_row = Adw.ActionRow(
+            title="Acil Durum Kiti (HTML / Yazdırılabilir)",
+            subtitle="Ana parolanı içermez; yazdırıp kağıda elle yazman için kurtarma kartı üretir.",
+        )
+        kit_btn = Gtk.Button(label="Oluştur")
+        kit_btn.set_valign(Gtk.Align.CENTER)
+
+        def make_kit(*_):
+            cfg = SyncConfig.load()
+            target = Path.home() / "Documents" / "Muhur-Acil-Durum-Kiti.html"
+            try:
+                out = write_emergency_kit(
+                    target,
+                    vault_name=self.source.name if self.source else "kasa.kdbx",
+                    vault_path=str(self.source) if self.source else "",
+                    server_url=cfg.server_url,
+                    vault_id=cfg.vault_id,
+                    entry_count=len(self.entries),
+                )
+                self._show_toast(f"Acil Durum Kiti kaydedildi (0600): {out.name}", timeout=5)
+            except Exception as err:
+                self._show_toast(str(err), timeout=5)
+
+        kit_btn.connect("clicked", make_kit)
+        kit_row.add_suffix(kit_btn)
+        bak_group.add(kit_row)
+
+        kdbx_bak_row = Adw.ActionRow(
+            title="Şifreli .kdbx yedeği al",
+            subtitle="Kasanın tarihli 0600 kopyasını muhur-backups/ klasörüne yazar.",
+        )
+        kdbx_bak_btn = Gtk.Button(label="Yedekle")
+        kdbx_bak_btn.set_valign(Gtk.Align.CENTER)
+
+        def make_backup(*_):
+            if not self.source:
+                return
+            try:
+                bak = create_encrypted_kdbx_backup(self.source)
+                self._show_toast(f"Şifreli yedek oluşturuldu: {bak.name}", timeout=5)
+            except Exception as err:
+                self._show_toast(str(err), timeout=5)
+
+        kdbx_bak_btn.connect("clicked", make_backup)
+        kdbx_bak_row.add_suffix(kdbx_bak_btn)
+        bak_group.add(kdbx_bak_row)
+        box.append(bak_group)
+
+        scroll.set_child(box)
+        toolbar.set_content(scroll)
+        dialog.set_child(toolbar)
+        dialog.present(self)
+
     def lock_vault(self):
         self._cancel_fingerprint()
+        self._notify_bridge_session("lock")
         if self.lock_timer_id is not None:
             GLib.source_remove(self.lock_timer_id)
             self.lock_timer_id = None

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Root-owned helper invoked exclusively via pkexec (polkit auth_self / fingerprint).
+# Stores TPM2-sealed vault master passwords in root-only 0600 files so unprivileged
+# user processes cannot read them without live polkit authorization.
+
+CMD="${1:-}"
+SLOT="${2:-}"
+CALLER_UID="${PKEXEC_UID:-}"
+
+if [[ -z "${CALLER_UID}" || ! "${CALLER_UID}" =~ ^[0-9]+$ ]]; then
+    echo "Must be invoked via pkexec." >&2
+    exit 1
+fi
+
+if [[ ! "${SLOT}" =~ ^[0-9a-f]{32}$ ]]; then
+    echo "Invalid slot id." >&2
+    exit 1
+fi
+
+DIR="/var/lib/muhur/${CALLER_UID}"
+CRED="${DIR}/${SLOT}.cred"
+CRED_NAME="muhur-${CALLER_UID}-${SLOT}"
+
+umask 077
+
+case "${CMD}" in
+    seal)
+        mkdir -p "${DIR}"
+        chmod 700 /var/lib/muhur "${DIR}"
+        TMP="${CRED}.tmp.$$"
+        trap 'rm -f "${TMP}"' EXIT
+        systemd-creds encrypt --with-key=tpm2 --name="${CRED_NAME}" - "${TMP}"
+        chmod 600 "${TMP}"
+        mv -f "${TMP}" "${CRED}"
+        trap - EXIT
+        ;;
+    unseal)
+        [[ -f "${CRED}" ]] || exit 2
+        systemd-creds decrypt --name="${CRED_NAME}" "${CRED}" -
+        ;;
+    clear)
+        rm -f "${CRED}"
+        ;;
+    *)
+        echo "Usage: muhur-tpm-helper (seal|unseal|clear) <32-hex-slot>" >&2
+        exit 1
+        ;;
+esac

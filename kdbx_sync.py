@@ -63,10 +63,11 @@ class MergeResult:
     imported: int
     updated: int
     conflicts: int
+    deleted: int = 0
 
     @property
     def changed_count(self) -> int:
-        return self.imported + self.updated + self.conflicts
+        return self.imported + self.updated + self.conflicts + self.deleted
 
 
 def snapshot_file(path: Path) -> KdbxSnapshot:
@@ -420,6 +421,7 @@ def safe_merge_remote_entries(
     pushed_revisions: dict[str, str],
     record_id_fn: Callable[[Entry], str],
     revision_id_fn: Callable[[Entry], str],
+    deleted_record_ids: frozenset[str] | set[str] = frozenset(),
 ) -> MergeResult:
     """Merge decrypted remote entries into a local KDBX atomically without data loss.
 
@@ -438,12 +440,18 @@ def safe_merge_remote_entries(
 
     to_add: list[Entry] = []
     to_edit: list[tuple[Entry, Entry]] = []
+    to_delete: list[Entry] = [
+        e for e in local_entries if record_id_fn(e) in deleted_record_ids
+    ]
+    deleted_set = {record_id_fn(e) for e in to_delete}
     conflicts = 0
 
     for remote in remote_entries:
         if not remote.password:
             continue
         rec_id = record_id_fn(remote)
+        if rec_id in deleted_set:
+            continue
         match = local_by_rec.get(rec_id) or local_by_tuple.get(
             (remote.title.casefold(), remote.username.casefold(), remote.url.casefold())
         )
@@ -495,16 +503,27 @@ def safe_merge_remote_entries(
             ))
             conflicts += 1
 
-    if not to_add and not to_edit:
+    if not to_add and not to_edit and not to_delete:
         return MergeResult(
             entries=list(local_entries),
             snapshot=expected,
             imported=0,
             updated=0,
             conflicts=0,
+            deleted=0,
         )
 
     def mutate(staged: Path) -> None:
+        for orig in to_delete:
+            target_path = orig.cli_path or orig.title
+            command = [
+                executable, "rm", "--quiet",
+                *_auth_args(password, key_file),
+                str(staged),
+                target_path,
+            ]
+            stdin_text = password + "\n" if password else ""
+            _run_cli(command, stdin_text, f"Uzak silme uygulanamadı: {orig.title}")
         for orig, upd in to_edit:
             _run_edit_on(staged, password, key_file, orig, upd)
         for item in to_add:
@@ -528,4 +547,5 @@ def safe_merge_remote_entries(
         imported=len(to_add) - conflicts,
         updated=len(to_edit),
         conflicts=conflicts,
+        deleted=len(to_delete),
     )

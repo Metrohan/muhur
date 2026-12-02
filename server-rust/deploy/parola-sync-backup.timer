@@ -1,0 +1,10 @@
+[Unit]
+Description=Mühür evnode günlük şifreli yedek zamanlayıcısı
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
