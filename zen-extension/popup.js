@@ -219,12 +219,20 @@ async function refresh() {
   }
 }
 
-el("save-token-btn").addEventListener("click", async () => {
+async function saveTokenAndRefresh() {
   const val = el("token-input").value.trim();
   el("token-input").value = "";
   if (!val) return;
   await api.storage.local.set({ bridgeToken: val });
   await refresh();
+}
+
+el("save-token-btn").addEventListener("click", saveTokenAndRefresh);
+el("token-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    saveTokenAndRefresh();
+  }
 });
 
 el("token-btn").addEventListener("click", () => {

@@ -256,7 +256,7 @@ def _open_with_snapshot(path: Path, password: str, key_file: Path | None):
 
 class VaultWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
-        super().__init__(application=app, title="Parola Kasası")
+        super().__init__(application=app, title="Mühür")
         self.set_default_size(1060, 680)
         self.set_size_request(740, 500)
 
@@ -334,7 +334,7 @@ class VaultWindow(Adw.ApplicationWindow):
         self.lock_icon.set_opacity(0.95)
         card.append(self.lock_icon)
 
-        self.lock_title = Gtk.Label(label="Parola Kasası")
+        self.lock_title = Gtk.Label(label="Mühür")
         self.lock_title.add_css_class("title-1")
         card.append(self.lock_title)
 
@@ -421,7 +421,7 @@ class VaultWindow(Adw.ApplicationWindow):
         else:
             self.lock_icon.set_from_icon_name("changes-prevent-symbolic")
             self.lock_icon.remove_css_class("fp-accent-icon")
-            self.lock_title.set_label("Parola Kasası")
+            self.lock_title.set_label("Mühür")
             self.lock_subtitle.set_label(
                 "Yerel KeePassXC (.kdbx) dosyanı aç.\nParolalar yalnız kilit açıkken bellekte tutulur."
             )
@@ -505,7 +505,7 @@ class VaultWindow(Adw.ApplicationWindow):
         sidebar_toolbar.add_css_class("vault-sidebar")
 
         sidebar_header = Adw.HeaderBar()
-        self.sidebar_title = Adw.WindowTitle(title="Parola Kasası", subtitle="")
+        self.sidebar_title = Adw.WindowTitle(title="Mühür", subtitle="")
         sidebar_header.set_title_widget(self.sidebar_title)
 
         open_btn = Gtk.Button(icon_name="document-open-symbolic", tooltip_text="Başka KDBX aç (Ctrl+O)")
@@ -1292,6 +1292,7 @@ class VaultWindow(Adw.ApplicationWindow):
             fut.add_done_callback(done)
 
         join_btn.connect("clicked", join_device)
+        join_row.connect("entry-activated", join_device)
         join_row.add_suffix(join_btn)
         pair_group.add(join_row)
         box.append(pair_group)

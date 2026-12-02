@@ -202,7 +202,7 @@
     const head = document.createElement("div");
     head.className = "pk-head";
     const hLeft = document.createElement("span");
-    hLeft.textContent = "Parola Kasası";
+    hLeft.textContent = "Mühür";
     const hRight = document.createElement("span");
     hRight.textContent = window.location.hostname;
     head.append(hLeft, hRight);
@@ -364,7 +364,7 @@
 
     const subEl = document.createElement("div");
     subEl.className = "pk-save-sub";
-    subEl.textContent = "Yeni giriş bilgisi Parola Kasası'na eklensin mi?";
+    subEl.textContent = "Yeni giriş bilgisi Mühür'e eklensin mi?";
 
     const userField = document.createElement("input");
     userField.className = "pk-save-input";
@@ -384,7 +384,7 @@
     noBtn.className = "pk-no";
     noBtn.textContent = "Kapat";
 
-    okBtn.addEventListener("click", async () => {
+    const commitSave = async () => {
       okBtn.disabled = true;
       okBtn.textContent = "Parmağını okut…";
       const res = await api.runtime.sendMessage({
@@ -400,6 +400,14 @@
         okBtn.disabled = false;
         okBtn.textContent = "Tekrar dene";
         subEl.textContent = res?.error || "Kaydedilemedi.";
+      }
+    };
+
+    okBtn.addEventListener("click", commitSave);
+    userField.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitSave();
       }
     });
 
@@ -527,7 +535,7 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "pk-ind";
-    btn.title = "Parola Kasası";
+    btn.title = "Mühür";
     btn.innerHTML = KEY_SVG;
     btn.addEventListener("mousedown", (e) => {
       e.preventDefault();

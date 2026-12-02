@@ -76,7 +76,7 @@ class VaultPrefs:
 def store_vault_secret(vault_path: Path, master_password: str) -> None:
     """Store vault master password in GNOME Keyring (SecretService)."""
     resolved = str(vault_path.resolve())
-    label = f"Parola Kasası · {vault_path.name}"
+    label = f"Mühür · {vault_path.name}"
     Secret.password_store_sync(
         SECRET_SCHEMA,
         {"vault_path": resolved},

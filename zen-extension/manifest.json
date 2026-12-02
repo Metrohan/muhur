@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
-  "name": "Parola Kasası",
-  "version": "0.2.0",
-  "description": "Yerel Parola Kasası için parmak izi destekli form içi otomatik doldurma, yeni kayıt önerisi ve parola üretici.",
+  "name": "Mühür",
+  "version": "0.2.1",
+  "description": "Mühür — parmak izi destekli form içi otomatik doldurma, yeni kayıt önerisi ve parola üretici.",
+  "icons": {
+    "48": "icon.svg",
+    "96": "icon.svg"
+  },
   "browser_specific_settings": {
     "gecko": {
       "id": "parola-kasasi@metrohan.dev",
-      "strict_min_version": "128.0"
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
     }
   },
   "permissions": [
@@ -30,7 +37,8 @@
     }
   ],
   "action": {
-    "default_title": "Parola Kasası (Ctrl+Shift+L)",
+    "default_title": "Mühür (Ctrl+Shift+L)",
+    "default_icon": "icon.svg",
     "default_popup": "popup.html"
   },
   "commands": {
@@ -38,7 +46,7 @@
       "suggested_key": {
         "default": "Ctrl+Shift+L"
       },
-      "description": "Parola Kasası doldurma penceresini aç"
+      "description": "Mühür doldurma penceresini aç"
     }
   }
 }
