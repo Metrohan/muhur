@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.vault
+*.vault.lock
+*.kdbx
+*.kdbx.lock
+.*.kdbx.lock
+*.key
+*.token
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+server-rust/target/

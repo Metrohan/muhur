@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Parola Kasası",
+  "version": "0.2.0",
+  "description": "Yerel Parola Kasası için parmak izi destekli form içi otomatik doldurma, yeni kayıt önerisi ve parola üretici.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "parola-kasasi@metrohan.dev",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8733/*",
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Parola Kasası (Ctrl+Shift+L)",
+    "default_popup": "popup.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+L"
+      },
+      "description": "Parola Kasası doldurma penceresini aç"
+    }
+  }
+}

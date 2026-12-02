@@ -1,0 +1,77 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+import unittest
+from unittest.mock import MagicMock, patch
+
+import biometric_unlock as bio
+
+
+class BiometricUnlockTests(unittest.TestCase):
+    def test_prefs_roundtrip_and_permissions(self):
+        with TemporaryDirectory() as directory:
+            prefs_path = Path(directory) / "prefs.json"
+            self.assertEqual(bio.VaultPrefs.load(prefs_path).last_kdbx, "")
+
+            prefs = bio.VaultPrefs(
+                last_kdbx="/tmp/demo.kdbx",
+                last_key_file="/tmp/demo.key",
+                biometric_enabled=True,
+                auto_sync_evnode=True,
+            )
+            prefs.save(prefs_path)
+            self.assertEqual(prefs_path.stat().st_mode & 0o777, 0o600)
+
+            loaded = bio.VaultPrefs.load(prefs_path)
+            self.assertEqual(loaded, prefs)
+
+    def test_verify_fingerprint_match_and_no_match(self):
+        statuses = []
+        fake_proc = MagicMock()
+        fake_proc.stdout = iter([
+            "Using device /net/reactivated/Fprint/Device/0\n",
+            "Verify result: verify-retry-scan (not done)\n",
+            "Verify result: verify-match (done)\n",
+        ])
+        fake_proc.poll.return_value = 0
+        fake_proc.wait.return_value = 0
+
+        with patch("biometric_unlock.shutil.which", return_value="/usr/bin/fprintd-verify"), \
+             patch("biometric_unlock.subprocess.Popen", return_value=fake_proc):
+            ok, msg = bio.verify_fingerprint(on_status=statuses.append)
+            self.assertTrue(ok)
+            self.assertEqual(msg, "Parmak izi doğrulandı.")
+            self.assertTrue(any("Tekrar dene" in s for s in statuses))
+
+        fake_fail = MagicMock()
+        fake_fail.stdout = iter(["Verify result: verify-no-match (done)\n"])
+        fake_fail.poll.return_value = 0
+        fake_fail.wait.return_value = 1
+        with patch("biometric_unlock.shutil.which", return_value="/usr/bin/fprintd-verify"), \
+             patch("biometric_unlock.subprocess.Popen", return_value=fake_fail):
+            ok, msg = bio.verify_fingerprint()
+            self.assertFalse(ok)
+            self.assertEqual(msg, "Parmak izi eşleşmedi.")
+
+    def test_verify_fingerprint_cancel(self):
+        cancel = threading.Event()
+        cancel.set()
+        fake_proc = MagicMock()
+        fake_proc.stdout = iter([])
+        fake_proc.poll.return_value = 0
+        fake_proc.wait.return_value = -15
+        with patch("biometric_unlock.shutil.which", return_value="/usr/bin/fprintd-verify"), \
+             patch("biometric_unlock.subprocess.Popen", return_value=fake_proc):
+            ok, msg = bio.verify_fingerprint(cancel_event=cancel)
+            self.assertFalse(ok)
+            self.assertIn("iptal", msg)
+
+    def test_secret_keyring_roundtrip_with_synthetic_path(self):
+        synthetic = Path("/tmp/parola-kasasi-unit-test-synthetic.kdbx")
+        try:
+            bio.store_vault_secret(synthetic, "synthetic-master-pw-123")
+            found = bio.lookup_vault_secret(synthetic)
+            self.assertEqual(found, "synthetic-master-pw-123")
+        finally:
+            bio.clear_vault_secret(synthetic)
+        self.assertIsNone(bio.lookup_vault_secret(synthetic))

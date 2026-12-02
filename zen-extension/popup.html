@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <title>Parola Kasası</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="status-dot"></span>
+      <span class="title">Parola Kasası</span>
+    </div>
+    <div class="actions">
+      <button id="lock-btn" class="ghost hidden" title="Kasayı kilitle">Kilitle</button>
+      <button id="token-btn" class="ghost" title="Köprü belirtecini ayarla">Ayar</button>
+    </div>
+  </header>
+
+  <div class="origin-bar" id="origin-bar">—</div>
+
+  <div id="perm-banner" class="card warn hidden" style="margin-bottom: 10px; padding: 12px;">
+    <p class="muted">Anahtar simgesinin her sitede otomatik çıkması için bir kez HTTPS izni ver.</p>
+    <button id="grant-https-btn" class="primary">HTTPS sitelerde otomatik aç</button>
+  </div>
+
+  <main id="view-setup" class="card hidden">
+    <h2>Köprü belirteci</h2>
+    <p class="muted">Yerel <code>autofill_bridge.py</code> belirtecini (<code>~/.config/parola-kasasi/bridge.token</code>) yapıştır.</p>
+    <input id="token-input" type="password" placeholder="Belirteci yapıştır…" autocomplete="off">
+    <button id="save-token-btn" class="primary">Kaydet ve bağlan</button>
+  </main>
+
+  <main id="view-locked" class="card hidden">
+    <div class="fp-badge">🔒</div>
+    <h2 id="locked-vault-name">Kasa kilitli</h2>
+    <p class="muted" id="locked-desc">Parmak izinle kasayı açıp bu site için giriş bilgilerini doldur.</p>
+    <button id="fp-unlock-btn" class="primary">Parmak iziyle aç</button>
+  </main>
+
+  <main id="view-matches" class="hidden">
+    <div id="match-list" class="match-list"></div>
+    <p id="empty-msg" class="muted center hidden">Bu HTTPS adresi için eşleşen kayıt yok.</p>
+  </main>
+
+  <main id="view-warning" class="card warn hidden">
+    <h2>Otomatik doldurma kapalı</h2>
+    <p id="warn-text" class="muted"></p>
+  </main>
+
+  <section class="gen-box">
+    <div class="gen-head">
+      <span>Parola üretici</span>
+      <select id="gen-len" aria-label="Uzunluk">
+        <option value="16">16 kr</option>
+        <option value="20" selected>20 kr</option>
+        <option value="28">28 kr</option>
+      </select>
+    </div>
+    <div class="gen-row">
+      <code id="gen-output" class="gen-out">—</code>
+      <button id="gen-refresh" class="ghost" title="Yeni parola üret">↻</button>
+      <button id="gen-copy" class="ghost" title="Kopyala">Kopyala</button>
+    </div>
+  </section>
+
+  <footer id="toast" class="toast hidden"></footer>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+task: vault-prototype
+status: two_way_evnode_kdbx_sync_verified
+updated: 2026-12-02
+scope: Local encrypted vault CLI + GTK4/Libadwaita KDBX desktop client + GXFP5130 fingerprint unlock + 2-way evnode E2EE sync + Zen WebExtension autofill
+worktree: /home/meto/Desktop/Projects/parola-kasasi
+completed: [local_init, add, list, encrypted_backup, recovery_to_new_master, python_webcrypto_record_roundtrip, sqlite_sync_store, rust_http_prototype, sqlite_snapshot_restore, keepassxc_read_only_desktop, kdbx_copy_add, kdbx_change_detection_and_conflict_guard, kdbx_safe_in_place_add, kdbx_edit_delete, gtk4_libadwaita_desktop_ui, group_filter_chips, musl_static_build, evnode_systemd_user_deploy, evnode_netbird_live_verified, evnode_nft_persist_8732, evnode_bootstrap, kdbx_remote_sync_client, desktop_evnode_sync_and_pairing_ui, fedora_fprintd_keyring_unlock_and_remembered_vault, autofill_bridge_daemon, zen_webextension_mvp, bridge_systemd_user_service, remote_to_kdbx_merge_import]
+verification: python_33_unit_tests_and_live_bridge_and_evnode_204
+not_done: [mobile_ios_autofill, tpm2_polkit_hardening, standalone_git_repo]
