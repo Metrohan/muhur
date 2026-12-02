@@ -70,6 +70,8 @@ jobs:
           test -n "$APP_PATH"
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/
+          plutil -p "$APP_PATH/Info.plist" | grep -q "NSAllowsArbitraryLoads"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "NSFaceIDUsageDescription"
           (cd dist && zip -qr "Muhur-${VARIANT}.ipa" Payload)
           ls -lh "dist/Muhur-${VARIANT}.ipa"
 

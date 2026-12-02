@@ -9,7 +9,7 @@ settings:
   base:
     SWIFT_VERSION: "5.10"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
 
 targets:
   ParolaKasasi:
@@ -17,9 +17,17 @@ targets:
     platform: iOS
     sources:
       - path: ParolaKasasiApp
+        excludes:
+          - "Info.plist"
       - path: Shared
     info:
       path: ParolaKasasiApp/Info.plist
+      properties:
+        CFBundleDisplayName: "Mühür"
+        NSFaceIDUsageDescription: "Mühür kasa kilidini Face ID ile açmak için kullanılır."
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
     entitlements:
       path: ParolaKasasiApp/ParolaKasasi.entitlements
     settings:
