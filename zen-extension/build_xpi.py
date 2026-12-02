@@ -10,6 +10,11 @@ DIST_DIR = EXT_DIR.parent / "dist"
 FILES = (
     "manifest.json",
     "icon.svg",
+    "icons/icon-16.png",
+    "icons/icon-32.png",
+    "icons/icon-48.png",
+    "icons/icon-96.png",
+    "icons/icon-128.png",
     "background.js",
     "content.js",
     "popup.html",

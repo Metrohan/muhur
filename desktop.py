@@ -27,6 +27,7 @@ from fast_cache import (  # noqa: E402
     save_fast_cache,
 )
 
+from import_csv import import_csv_into_kdbx  # noqa: E402
 from kdbx_sync import (  # noqa: E402
     ChangeStatus,
     KdbxConflictError,
@@ -604,6 +605,14 @@ class VaultWindow(Adw.ApplicationWindow):
         remote_btn.connect("clicked", lambda *_: self.open_remote_sync_dialog())
         content_header.pack_start(remote_btn)
 
+        import_btn = Gtk.Button(tooltip_text="Apple Passwords / Chrome / Bitwarden CSV veya ZIP içe aktar")
+        import_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        import_box.append(Gtk.Image.new_from_icon_name("document-import-symbolic"))
+        import_box.append(Gtk.Label(label="İçe aktar"))
+        import_btn.set_child(import_box)
+        import_btn.connect("clicked", lambda *_: self.pick_import_csv())
+        content_header.pack_start(import_btn)
+
         lock_btn = Gtk.Button(tooltip_text="Kasayı kilitle (Ctrl+L)")
         lock_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         lock_box.append(Gtk.Image.new_from_icon_name("system-lock-screen-symbolic"))
@@ -789,6 +798,91 @@ class VaultWindow(Adw.ApplicationWindow):
             return
         if gfile and gfile.get_path():
             self.open_unlock_dialog(Path(gfile.get_path()))
+
+    def pick_import_csv(self):
+        if not self.vault_path or not self.snapshot:
+            self._show_toast("Önce bir kasa aç.", timeout=4)
+            return
+        dialog = Gtk.FileDialog(title="Apple Passwords / CSV veya Safari ZIP seç")
+        csv_filter = Gtk.FileFilter()
+        csv_filter.set_name("Parola dışa aktarımı (*.csv, *.zip)")
+        csv_filter.add_pattern("*.csv")
+        csv_filter.add_pattern("*.CSV")
+        csv_filter.add_pattern("*.zip")
+        csv_filter.add_pattern("*.ZIP")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(csv_filter)
+        dialog.set_filters(filters)
+        dialog.open(self, None, self._on_import_csv_picked)
+
+    def _on_import_csv_picked(self, dialog: Gtk.FileDialog, result):
+        try:
+            gfile = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        if not gfile or not gfile.get_path():
+            return
+        import_path = Path(gfile.get_path())
+        vault = self.vault_path
+        snap = self.snapshot
+        pw = self.master_password
+        kf = self.key_file
+        existing = list(self.entries)
+        if not vault or not snap:
+            return
+
+        self._show_toast(f"{import_path.name} içe aktarılıyor…", timeout=4)
+
+        def worker():
+            summary = import_csv_into_kdbx(vault, snap, pw, kf, existing, import_path)
+            if summary.imported > 0:
+                try:
+                    cache_key = get_or_create_cache_key(vault)
+                    if cache_key:
+                        save_fast_cache(vault, summary.snapshot.sha256, summary.entries, cache_key)
+                except Exception:
+                    pass
+            return summary
+
+        fut = self.executor.submit(worker)
+
+        def done(_f):
+            def on_ui():
+                try:
+                    summary = fut.result()
+                except KdbxConflictError as err:
+                    self._show_toast(str(err), timeout=6)
+                    return False
+                except ValueError as err:
+                    self._show_toast(str(err), timeout=6)
+                    return False
+                except Exception as err:
+                    self._show_toast(f"İçe aktarma hatası: {err}", timeout=6)
+                    return False
+
+                if summary.imported > 0:
+                    self.entries = summary.entries
+                    self.snapshot = summary.snapshot
+                    self._rebuild_group_chips()
+                    self._refresh_list()
+                    self._refresh_meta()
+                    self._show_toast(
+                        f"{summary.source_format}: {summary.imported} kayıt eklendi "
+                        f"({summary.skipped_duplicates} mükerrer atlandı). "
+                        f"Düz metin dosyayı silmeyi unutma.",
+                        timeout=7,
+                    )
+                else:
+                    self._show_toast(
+                        f"{summary.source_format}: yeni kayıt yok "
+                        f"({summary.skipped_duplicates} mükerrer, {summary.skipped_invalid} boş).",
+                        timeout=5,
+                    )
+                return False
+
+            GLib.idle_add(on_ui)
+
+        fut.add_done_callback(done)
 
     def open_unlock_dialog(self, path: Path, is_reload: bool = False):
         dialog = Adw.Dialog()
@@ -2071,6 +2165,7 @@ class ParolaKasasiApp(Adw.Application):
         self.initial_kdbx = initial_kdbx
 
     def do_activate(self):
+        Gtk.Window.set_default_icon_name("muhur")
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         provider = Gtk.CssProvider()
         provider.load_from_string(CSS)

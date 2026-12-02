@@ -146,6 +146,88 @@ final class VaultViewModel: ObservableObject {
         entries = VaultCache.decryptEntries(state: updated, keyData: key)
         statusMessage = "“\(cleanTitle)” evnode'a şifreli gönderildi (seq #\(seq))"
     }
+
+    func importCSV(from fileURL: URL) async {
+        guard let key = activeKeyData else {
+            statusMessage = "Önce Face ID ile kasayı aç."
+            return
+        }
+        guard let token = KeychainStore.loadDeviceToken(), !cache.vaultId.isEmpty else {
+            statusMessage = "evnode eşleştirmesi bulunamadı."
+            return
+        }
+
+        let accessed = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { fileURL.stopAccessingSecurityScopedResource() }
+        }
+
+        isSyncing = true
+        defer { isSyncing = false }
+
+        do {
+            let data = try Data(contentsOf: fileURL)
+            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                statusMessage = "CSV dosyası UTF-8 olarak okunamadı."
+                return
+            }
+            let parsed = try CSVImporter.parse(text: text)
+
+            var existingKeys = Set<String>()
+            for e in entries {
+                let hostKey = CSVImporter.normalizedHostKey(url: e.url, fallbackTitle: e.title)
+                existingKeys.insert("\(hostKey)\u{0}\(e.username.lowercased())\u{0}\(e.password)")
+            }
+
+            let client = EvnodeSyncClient(baseURL: cache.serverURL, token: token)
+            var updated = cache
+            var imported = 0
+            var skippedDups = 0
+
+            for row in parsed.rows {
+                let hostKey = CSVImporter.normalizedHostKey(url: row.url, fallbackTitle: row.title)
+                let credKey = "\(hostKey)\u{0}\(row.username.lowercased())\u{0}\(row.password)"
+                if existingKeys.contains(credKey) {
+                    skippedDups += 1
+                    continue
+                }
+                existingKeys.insert(credKey)
+
+                let newUUID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+                let entry = VaultEntry(
+                    title: row.title,
+                    group: "Passwords",
+                    username: row.username,
+                    url: row.url,
+                    password: row.password,
+                    notes: row.notes,
+                    uuid: newUUID
+                )
+                let payload = try RecordV1.encodeEntry(entry)
+                let recId = RecordV1.recordId(for: entry)
+                let revId = RecordV1.sha256Hex32(payload)
+                let sealed = try RecordV1.seal(
+                    keyData: key,
+                    payload: payload,
+                    vaultId: updated.vaultId,
+                    recordId: recId,
+                    revisionId: revId
+                )
+                let b64 = sealed.base64EncodedString()
+                let seq = try await client.append(record: recId, revision: revId, envelopeBase64: b64)
+                updated.lastSeq = max(updated.lastSeq, seq)
+                updated.envelopes[recId] = CachedEnvelope(seq: seq, record: recId, revision: revId, envelope: b64)
+                imported += 1
+            }
+
+            try VaultCache.save(updated)
+            cache = updated
+            entries = VaultCache.decryptEntries(state: updated, keyData: key)
+            statusMessage = "\(parsed.sourceFormat): \(imported) eklendi, \(skippedDups) mükerrer atlandı. CSV'yi Dosyalar'dan silmeyi unutma."
+        } catch {
+            statusMessage = "İçe aktarma hatası: \(error.localizedDescription)"
+        }
+    }
 }
 
 struct RootView: View {
@@ -222,6 +304,7 @@ struct VaultListView: View {
     @Binding var showPairing: Bool
     @State private var query = ""
     @State private var showAdd = false
+    @State private var showImporter = false
 
     private var filtered: [VaultEntry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -252,7 +335,20 @@ struct VaultListView: View {
             .navigationTitle("Mühür")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Eşleştir") { showPairing = true }
+                    Menu {
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("Apple Passwords / CSV İçe Aktar", systemImage: "square.and.arrow.down")
+                        }
+                        Button {
+                            showPairing = true
+                        } label: {
+                            Label("evnode Eşleştir", systemImage: "link")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -267,8 +363,29 @@ struct VaultListView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                if !model.statusMessage.isEmpty {
+                    Text(model.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(.ultraThinMaterial)
+                }
+            }
             .sheet(isPresented: $showAdd) {
                 AddEntryView(model: model)
+            }
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.commaSeparatedText, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                if case let .success(urls) = result, let url = urls.first {
+                    Task { await model.importCSV(from: url) }
+                }
             }
         }
     }
