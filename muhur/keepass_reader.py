@@ -10,6 +10,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
+from platform_compat import publish_new_file, restrict_to_owner
+
 
 @dataclass(frozen=True, repr=False)
 class Entry:
@@ -130,11 +132,11 @@ def add_to_copy(source: Path, target: Path, password: str, key_file: Path | None
         if result.returncode:
             raise ValueError("Kayıt eklenemedi. Kasa bilgilerini ve kayıt başlığını kontrol et.")
         entries = read_database(staged, password, key_file)
-        staged.chmod(0o600)
-        with staged.open("rb") as stream:
+        restrict_to_owner(staged)
+        with staged.open("r+b") as stream:
             os.fsync(stream.fileno())
         try:
-            os.link(staged, target)
+            publish_new_file(staged, target)
         except FileExistsError as error:
             raise ValueError("Hedef dosya zaten var. Farklı bir ad seç.") from error
         return entries

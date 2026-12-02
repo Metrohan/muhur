@@ -2,7 +2,6 @@
 
 import argparse
 import base64
-import fcntl
 import getpass
 import json
 import os
@@ -13,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_bytes
 
+from platform_compat import exclusive_lock, fsync_dir, publish_new_file, restrict_to_owner
 import sodium
 
 
@@ -85,22 +85,16 @@ def write(path: Path, data: bytes, *, replace: bool) -> None:
             if replace:
                 os.replace(staged, path)
             else:
-                os.link(staged, path)
-            directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+                publish_new_file(staged, path)
+            restrict_to_owner(path)
+            fsync_dir(path.parent)
         finally:
             staged.unlink(missing_ok=True)
 
 
 @contextmanager
 def mutation_lock(path: Path):
-    lock_path = path.with_name(path.name + ".lock")
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with exclusive_lock(path.with_name(path.name + ".lock")):
         yield
 
 
