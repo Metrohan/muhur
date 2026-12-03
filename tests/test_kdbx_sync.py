@@ -17,6 +17,7 @@ from kdbx_sync import (
     snapshot_file,
 )
 from keepass_reader import Entry, generate_password, read_database
+from platform_compat import owner_only
 
 
 @unittest.skipUnless(which("keepassxc-cli"), "KeePassXC CLI is required")
@@ -66,7 +67,7 @@ class KdbxSyncTests(unittest.TestCase):
             self.assertEqual(entries[0].title, "GitHub")
             self.assertEqual(entries[0].password, "strong-pass-123")
             self.assertNotEqual(new_snap.sha256, snap.sha256)
-            self.assertEqual(db.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(owner_only(db))
             self.assertEqual(read_database(db, "fixture-master"), entries)
 
     def test_safe_add_in_place_blocks_on_external_conflict_and_preserves_disk(self):
@@ -156,7 +157,7 @@ class KdbxSyncTests(unittest.TestCase):
             e = entries[0]
             self.assertEqual((e.title, e.username, e.url, e.password, e.notes, e.cli_path),
                              ("Portal Yeni", "new-u", "https://new.test", "new-pass-456", "Güncel not", "Work/Portal Yeni"))
-            self.assertEqual(db.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(owner_only(db))
 
             # Edit with external conflict must fail and preserve disk
             subprocess.run(
@@ -194,7 +195,7 @@ class KdbxSyncTests(unittest.TestCase):
 
             remaining, snap2 = safe_delete_in_place(db, snap, "fixture-master", None, target)
             self.assertEqual([e.title for e in remaining], ["Kalacak"])
-            self.assertEqual(db.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(owner_only(db))
 
             # External modification blocks delete
             subprocess.run(

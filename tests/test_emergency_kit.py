@@ -3,6 +3,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from emergency_kit import create_encrypted_kdbx_backup, write_emergency_kit
+from platform_compat import owner_only
 
 
 class EmergencyKitTests(unittest.TestCase):
@@ -17,7 +18,7 @@ class EmergencyKitTests(unittest.TestCase):
                 vault_id="a" * 32,
                 entry_count=59,
             )
-            self.assertEqual(kit.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(owner_only(kit))
             html_text = kit.read_text(encoding="utf-8")
             self.assertIn("Mühür", html_text)
             self.assertIn("a" * 32, html_text)
@@ -27,7 +28,7 @@ class EmergencyKitTests(unittest.TestCase):
             src.write_bytes(b"encrypted-kdbx-bytes")
             bak = create_encrypted_kdbx_backup(src)
             self.assertTrue(bak.exists())
-            self.assertEqual(bak.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(owner_only(bak))
             self.assertEqual(bak.read_bytes(), b"encrypted-kdbx-bytes")
 
 

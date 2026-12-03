@@ -4,7 +4,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-import fcntl
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from keepass_reader import Entry, add_to_copy, read_database
+from platform_compat import exclusive_lock, fsync_dir, publish_new_file, restrict_to_owner
 
 
 class ChangeStatus(str, Enum):
@@ -122,11 +122,7 @@ def entries_diff(before: list[Entry], after: list[Entry]) -> EntryDiff:
 
 
 def _fsync_dir(directory: Path) -> None:
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    fsync_dir(directory)
 
 
 def _require_cli() -> str:
@@ -185,42 +181,38 @@ def _transactional_kdbx_mutate(
     """Run a KeePassXC mutation on a staged copy and atomically replace if disk is unchanged."""
     resolved = database.resolve()
     lock_path = resolved.parent / f".{resolved.name}.lock"
-    with lock_path.open("a+b") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            check = detect_change(expected)
-            if check.status is ChangeStatus.MISSING:
+    with exclusive_lock(lock_path):
+        check = detect_change(expected)
+        if check.status is ChangeStatus.MISSING:
+            raise KdbxConflictError(
+                "KDBX dosyası diskte bulunamadı; yazım durduruldu.",
+                check,
+            )
+        if check.status is ChangeStatus.MODIFIED:
+            raise KdbxConflictError(
+                "KDBX dosyası dışarıdan değişmiş; veri kaybını önlemek için yazım durduruldu.",
+                check,
+            )
+
+        with TemporaryDirectory(prefix=".parola-", dir=resolved.parent) as directory:
+            staged = Path(directory) / "vault.kdbx"
+            shutil.copyfile(resolved, staged)
+            mutate_staged(staged)
+
+            entries = read_database(staged, password, key_file)
+            restrict_to_owner(staged)
+            with staged.open("r+b") as stream:
+                os.fsync(stream.fileno())
+
+            recheck = detect_change(expected)
+            if recheck.status is not ChangeStatus.UNCHANGED:
                 raise KdbxConflictError(
-                    "KDBX dosyası diskte bulunamadı; yazım durduruldu.",
-                    check,
+                    "İşlem hazırlanırken KDBX dosyası değişti; eski dosya korundu.",
+                    recheck,
                 )
-            if check.status is ChangeStatus.MODIFIED:
-                raise KdbxConflictError(
-                    "KDBX dosyası dışarıdan değişmiş; veri kaybını önlemek için yazım durduruldu.",
-                    check,
-                )
-
-            with TemporaryDirectory(prefix=".parola-", dir=resolved.parent) as directory:
-                staged = Path(directory) / "vault.kdbx"
-                shutil.copyfile(resolved, staged)
-                mutate_staged(staged)
-
-                entries = read_database(staged, password, key_file)
-                staged.chmod(0o600)
-                with staged.open("rb") as stream:
-                    os.fsync(stream.fileno())
-
-                recheck = detect_change(expected)
-                if recheck.status is not ChangeStatus.UNCHANGED:
-                    raise KdbxConflictError(
-                        "İşlem hazırlanırken KDBX dosyası değişti; eski dosya korundu.",
-                        recheck,
-                    )
-                os.replace(staged, resolved)
-                _fsync_dir(resolved.parent)
-                return entries, snapshot_file(resolved)
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            os.replace(staged, resolved)
+            _fsync_dir(resolved.parent)
+            return entries, snapshot_file(resolved)
 
 
 def safe_add_in_place(
@@ -373,11 +365,11 @@ def save_edit_conflict_copy(
             shutil.copyfile(resolved, staged)
             _run_edit_on(staged, password, key_file, original, updated)
             entries = read_database(staged, password, key_file)
-            staged.chmod(0o600)
-            with staged.open("rb") as stream:
+            restrict_to_owner(staged)
+            with staged.open("r+b") as stream:
                 os.fsync(stream.fileno())
             try:
-                os.link(staged, candidate)
+                publish_new_file(staged, candidate)
             except FileExistsError:
                 continue
             _fsync_dir(resolved.parent)

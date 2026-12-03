@@ -7,6 +7,7 @@ on:
     paths:
       - "windows_app.py"
       - "muhur/**"
+      - "tests/**"
       - "windows/**"
       - ".github/workflows/windows-build.yml"
 
@@ -20,10 +21,19 @@ jobs:
           python-version: "3.12"
       - name: Install build dependencies
         run: python -m pip install --upgrade pip pyinstaller cryptography pynacl pillow
-      - name: Run Windows app unit tests
+      # Widens coverage only: with the CLI present the 12 KDBX tests run instead of
+      # skipping. Left non-fatal so a Chocolatey outage cannot block a release.
+      - name: Install KeePassXC CLI (optional, widens coverage)
+        continue-on-error: true
+        run: |
+          choco install keepassxc -y --no-progress
+          echo "C:\Program Files\KeePassXC" >> $env:GITHUB_PATH
+      # The whole suite, not a hand-picked subset: the modules left out were exactly
+      # the ones that could not be imported on Windows. -v prints what skipped and why.
+      - name: Run the test suite
         env:
           PYTHONPATH: muhur
-        run: python -B -m unittest discover -s tests -p "test_windows_app.py" -v && python -B -m unittest discover -s tests -p "test_totp.py" -v && python -B -m unittest discover -s tests -p "test_qr_code.py" -v && python -B -m unittest discover -s tests -p "test_security_audit.py" -v
+        run: python -B -m unittest discover -s tests -v
       - name: Generate Windows ICO from Mühür logo
         run: |
           python -c "from PIL import Image; img = Image.open('assets/muhur-icon-rounded-256.png'); img.save('windows/muhur.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"

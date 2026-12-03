@@ -4,7 +4,13 @@ import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
-import biometric_unlock as bio
+try:
+    import biometric_unlock as bio
+# ImportError is gi missing altogether, as on Windows. ValueError is gi
+# present but a typelib absent: gi.require_version raises it on a Linux
+# box without gir1.2-secret-1, and an unhandled one is an error, not a skip.
+except (ImportError, ValueError) as error:  # pragma: no cover - needs the GTK stack
+    raise unittest.SkipTest(f"biometric_unlock needs the GTK desktop stack: {error}")
 
 
 class BiometricUnlockTests(unittest.TestCase):

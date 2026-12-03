@@ -1,0 +1,179 @@
+"""Cross-platform primitives for durable, owner-only vault writes.
+
+POSIX and Windows disagree on the three things every vault write depends on:
+
+* **Locking** - POSIX has ``fcntl.flock``, Windows has ``msvcrt.locking``.
+  Importing ``fcntl`` at module level makes a module unimportable on Windows,
+  so the platform choice is made once here instead of in every caller.
+* **Directory fsync** - POSIX flushes the directory entry so a rename survives
+  a crash. Windows has no directory handle to flush and ``os.replace`` is
+  already atomic there, so the call is a documented no-op.
+* **Owner-only permissions** - ``chmod`` carries the permission on POSIX. On
+  Windows it only flips the read-only bit, so a recovery kit or device token
+  written with ``0o600`` stays readable by every account on the machine. The
+  inherited ACL is replaced with a single grant to the current user's SID.
+"""
+
+from __future__ import annotations
+
+import csv
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+WINDOWS = sys.platform == "win32"
+
+if WINDOWS:
+    import msvcrt
+else:
+    import fcntl
+
+# Windows locks a byte range rather than a whole file. The range may sit past
+# end of file, so one byte at offset zero is enough to make the lock exclusive.
+_LOCK_REGION = 1
+
+FILE_MODE = 0o600
+DIRECTORY_MODE = 0o700
+
+
+def _current_user_sid() -> str | None:
+    """Return the current user's SID, or None when it cannot be determined.
+
+    The SID is used instead of a domain-qualified account name because it is unambiguous on
+    domain-joined machines and needs no escaping on an icacls command line.
+    """
+    try:
+        result = subprocess.run(
+            ["whoami", "/user", "/fo", "csv", "/nh"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    for row in csv.reader(result.stdout.splitlines()):
+        if len(row) >= 2 and row[1].startswith("S-1-"):
+            return row[1]
+    return None
+
+
+def restrict_to_owner(path: Path | str, *, directory: bool = False) -> bool:
+    """Make path reachable only by its owner. True when the platform confirmed it.
+
+    A False return means the permission was not applied and the caller is
+    writing a secret to a path other accounts on the machine can still read.
+    """
+    target = Path(path)
+    try:
+        target.chmod(DIRECTORY_MODE if directory else FILE_MODE)
+    except OSError:
+        if not WINDOWS:
+            return False
+    if not WINDOWS:
+        return True
+    sid = _current_user_sid()
+    if sid is None:
+        return False
+    try:
+        result = subprocess.run(
+            ["icacls", str(target), "/inheritance:r", "/grant:r", f"*{sid}:(F)"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def owner_only(path: Path | str) -> bool:
+    """Report whether path is restricted to its owner, per platform rules."""
+    target = Path(path)
+    if not WINDOWS:
+        return target.stat().st_mode & 0o777 in (FILE_MODE, DIRECTORY_MODE)
+    try:
+        result = subprocess.run(
+            ["icacls", str(target)],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode:
+        return False
+    sid = _current_user_sid()
+    granted = [line for line in result.stdout.splitlines() if ":(" in line]
+    if not granted or sid is None:
+        return False
+    # An inherited entry is marked (I) and means another account kept access.
+    return not any("(I)" in line for line in granted)
+
+
+def fsync_dir(directory: Path | str) -> None:
+    """Flush a directory entry so a completed rename survives a crash.
+
+    No-op on Windows, which exposes no directory handle to flush.
+    """
+    if WINDOWS:
+        return
+    fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def exclusive_lock(lock_path: Path | str):
+    """Hold an exclusive lock on a sidecar lock file for the duration of the block.
+
+    On POSIX the wait is unbounded. On Windows ``msvcrt`` retries for about ten
+    seconds and then raises OSError, so a caller that must not fail under
+    contention should treat OSError as "another Muhur process holds the vault".
+    """
+    target = Path(lock_path)
+    flags = os.O_CREAT | os.O_RDWR
+    if not WINDOWS:
+        flags |= os.O_NOFOLLOW
+    fd = os.open(target, flags, FILE_MODE)
+    try:
+        restrict_to_owner(target)
+        if WINDOWS:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, _LOCK_REGION)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield fd
+        finally:
+            if WINDOWS:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, _LOCK_REGION)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def publish_new_file(staged: Path, target: Path) -> None:
+    """Publish a staged file under target, refusing to overwrite an existing one.
+
+    ``os.link`` gives create-or-fail semantics on POSIX and on NTFS. Some
+    Windows filesystems (FAT32, exFAT, SMB shares) reject hard links, so the
+    fallback opens the target with O_EXCL and copies, which fails the same way
+    when the target exists.
+    """
+    try:
+        os.link(staged, target)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+    try:
+        with open(fd, "wb", closefd=False) as destination:
+            destination.write(Path(staged).read_bytes())
+            destination.flush()
+            os.fsync(fd)
+    finally:
+        os.close(fd)

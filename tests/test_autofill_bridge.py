@@ -6,14 +6,21 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from autofill_bridge import (
-    BridgeState,
-    create_server,
-    normalize_https_origin,
-    origin_match_kind,
-    origins_match,
-)
-from biometric_unlock import VaultPrefs
+try:
+    from autofill_bridge import (
+        BridgeState,
+        create_server,
+        normalize_https_origin,
+        origin_match_kind,
+        origins_match,
+    )
+    from biometric_unlock import VaultPrefs
+# ImportError is gi missing altogether, as on Windows. ValueError is gi
+# present but a typelib absent: gi.require_version raises it on a Linux
+# box without gir1.2-secret-1, and an unhandled one is an error, not a skip.
+except (ImportError, ValueError) as error:  # pragma: no cover - needs the GTK stack
+    raise unittest.SkipTest(f"autofill_bridge needs the GTK desktop stack: {error}")
+
 from keepass_reader import Entry
 
 

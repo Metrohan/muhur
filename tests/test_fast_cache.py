@@ -3,13 +3,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from fast_cache import (
-    clear_fast_cache,
-    get_or_create_cache_key,
-    load_fast_cache,
-    lookup_cache_key,
-    save_fast_cache,
-)
+try:
+    from fast_cache import (
+        clear_fast_cache,
+        get_or_create_cache_key,
+        load_fast_cache,
+        lookup_cache_key,
+        save_fast_cache,
+    )
+# ImportError is gi missing altogether, as on Windows. ValueError is gi
+# present but a typelib absent: gi.require_version raises it on a Linux
+# box without gir1.2-secret-1, and an unhandled one is an error, not a skip.
+except (ImportError, ValueError) as error:  # pragma: no cover - needs the GTK stack
+    raise unittest.SkipTest(f"fast_cache needs the GTK desktop stack: {error}")
+
 from keepass_reader import Entry
 
 

@@ -9,16 +9,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 import zipfile
 
-from kdbx_sync import (
-    KdbxSnapshot,
-    _auth_args,
-    _require_cli,
-    _run_cli,
-    _transactional_kdbx_mutate,
-    _validate_auth,
-    _validate_entry_fields,
-)
 from keepass_reader import Entry
+
+# kdbx_sync is imported lazily inside import_csv_into_kdbx. It needs KeePassXC
+# and POSIX-only modules, and keeping it off the module path lets the CSV
+# parser below run on Windows, where the desktop app stores its own envelopes.
 
 
 @dataclass(frozen=True)
@@ -98,20 +93,21 @@ def _normalize_url_key(url: str) -> str:
         return raw.lower()
 
 
-def _read_csv_text(path: Path) -> str:
-    """Read CSV text directly from a .csv file or an Apple Safari Export .zip (in-memory)."""
-    resolved = path.resolve()
-    if not resolved.exists():
-        raise ValueError("Seçilen dosya bulunamadı.")
-    if resolved.suffix.lower() == ".zip":
+def read_credentials_text(name: str, raw: bytes) -> str:
+    """Decode a CSV or Apple Safari ZIP export that is already held in memory.
+
+    Separate from the file reader so a caller handling an upload never has to
+    write the plaintext export to disk first.
+    """
+    if Path(name).suffix.lower() == ".zip":
         try:
-            with zipfile.ZipFile(resolved, "r") as zf:
+            with zipfile.ZipFile(io.BytesIO(raw), "r") as archive:
                 csv_names = [
-                    name
-                    for name in zf.namelist()
-                    if not name.endswith("/")
-                    and not Path(name).name.startswith("._")
-                    and name.lower().endswith(".csv")
+                    member
+                    for member in archive.namelist()
+                    if not member.endswith("/")
+                    and not Path(member).name.startswith("._")
+                    and member.lower().endswith(".csv")
                 ]
                 if not csv_names:
                     raise ValueError("ZIP arşivinde CSV dosyası bulunamadı.")
@@ -119,11 +115,17 @@ def _read_csv_text(path: Path) -> str:
                     csv_names,
                     key=lambda n: (0 if "password" in Path(n).name.lower() else 1, n.lower()),
                 )[0]
-                raw = zf.read(preferred)
+                raw = archive.read(preferred)
         except zipfile.BadZipFile as err:
             raise ValueError("ZIP dosyası okunamadı.") from err
-        return raw.decode("utf-8-sig", errors="replace")
-    return resolved.read_text(encoding="utf-8-sig", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def _read_csv_text(path: Path) -> str:
+    resolved = path.resolve()
+    if not resolved.exists():
+        raise ValueError("Seçilen dosya bulunamadı.")
+    return read_credentials_text(resolved.name, resolved.read_bytes())
 
 
 def parse_credentials_csv_text(text: str) -> tuple[str, list[Entry], int]:
@@ -181,6 +183,25 @@ def parse_credentials_file(path: Path) -> tuple[str, list[Entry], int]:
     return parse_credentials_csv_text(_read_csv_text(path))
 
 
+def parse_credentials_bytes(name: str, raw: bytes) -> tuple[str, list[Entry], int]:
+    """Parse an in-memory CSV or ZIP export. Returns (source_format, entries, skipped_invalid)."""
+    return parse_credentials_csv_text(read_credentials_text(name, raw))
+
+
+def plan_import(
+    name: str, raw: bytes, existing: list[Entry]
+) -> tuple[str, list[Entry], int, int]:
+    """Decide what an export adds to a vault, without touching disk or KeePassXC.
+
+    Returns (source_format, entries_to_add, skipped_duplicates, skipped_invalid).
+    Pure, so a front end that keeps its own encrypted record store can reuse the
+    same parsing and de-duplication rules as the KDBX import path.
+    """
+    source_format, parsed, skipped_invalid = parse_credentials_bytes(name, raw)
+    to_add, skipped_duplicates = _dedupe_and_name(parsed, existing)
+    return source_format, to_add, skipped_duplicates, skipped_invalid
+
+
 def _dedupe_and_name(
     incoming: list[Entry], existing: list[Entry]
 ) -> tuple[list[Entry], int]:
@@ -233,6 +254,15 @@ def import_csv_into_kdbx(
     import_path: Path,
 ) -> ImportSummary:
     """Import entries from a CSV or Apple Safari ZIP export atomically into a KDBX vault."""
+    from kdbx_sync import (
+        _auth_args,
+        _require_cli,
+        _run_cli,
+        _transactional_kdbx_mutate,
+        _validate_auth,
+        _validate_entry_fields,
+    )
+
     executable = _require_cli()
     _validate_auth(password, key_file)
 

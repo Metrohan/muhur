@@ -1,4 +1,4 @@
-"""Printable Mühür Emergency Kit HTML generator + timestamped 0600 KDBX backup."""
+"""Printable Mühür Emergency Kit HTML generator + owner-only timestamped KDBX backup."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import html
 import os
 from pathlib import Path
 import shutil
+
+from platform_compat import restrict_to_owner
 
 
 def build_emergency_kit_html(
@@ -79,7 +81,7 @@ def build_emergency_kit_html(
 
 
 def write_emergency_kit(target: Path, **kwargs) -> Path:
-    """Write Emergency Kit HTML with 0600 permissions."""
+    """Write the Emergency Kit HTML so only its owner can read it."""
     content = build_emergency_kit_html(**kwargs)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -87,23 +89,25 @@ def write_emergency_kit(target: Path, **kwargs) -> Path:
         stream.write(content)
         stream.flush()
         os.fsync(stream.fileno())
+    restrict_to_owner(target)
     return target
 
 
 def create_encrypted_kdbx_backup(source: Path, backup_dir: Path | None = None) -> Path:
-    """Create a timestamped 0600 copy of the encrypted .kdbx vault."""
+    """Create a timestamped owner-only copy of the encrypted .kdbx vault."""
     resolved = source.resolve()
     if not resolved.exists():
         raise ValueError("Yedeklenecek KDBX dosyası bulunamadı.")
     dest_dir = backup_dir or (resolved.parent / "muhur-backups")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_dir.chmod(0o700)
+    restrict_to_owner(dest_dir, directory=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     target = dest_dir / f"{resolved.stem}-yedek-{stamp}{resolved.suffix}"
     tmp = dest_dir / f".{target.name}.tmp"
     shutil.copyfile(resolved, tmp)
-    tmp.chmod(0o600)
-    with tmp.open("rb") as f:
+    restrict_to_owner(tmp)
+    with tmp.open("r+b") as f:
         os.fsync(f.fileno())
     os.replace(tmp, target)
+    restrict_to_owner(target)
     return target

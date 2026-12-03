@@ -57,7 +57,7 @@ npx wrangler d1 create muhur-sync-db
 
 **iPhone Şifreler (Apple Passwords) aktarmak için:**
 - iPhone'da **Ayarlar → Uygulamalar → Safari → Dışa Aktar → Parolalar** ile Dosyalar'a kaydet (`.zip` gelirse dokunup aç → `Passwords.csv`).
-- Mühür'de sol üst **`•••` → Apple Passwords / CSV İçe Aktar** deyip `Passwords.csv`'yi seç. Aktarım bitince düz metin CSV'yi Dosyalar'dan silmeyi unutma.
+- Mühür'de üst çubuktaki **CSV / Apple Şifreler** düğmesine bas ve `Passwords.csv` (ya da `.zip`) dosyasını seç. Dosya diske açılmadan bellekte okunur; yinelenen kayıtlar atlanır ve `OTPAuth` sütunu varsa 2FA da taşınır. Aktarım bitince düz metin CSV'yi Dosyalar'dan silmeyi unutma.
 
 ---
 
