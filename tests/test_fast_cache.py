@@ -11,7 +11,10 @@ try:
         lookup_cache_key,
         save_fast_cache,
     )
-except ImportError as error:  # pragma: no cover - GTK/libsecret is Linux-only
+# ImportError is gi missing altogether, as on Windows. ValueError is gi
+# present but a typelib absent: gi.require_version raises it on a Linux
+# box without gir1.2-secret-1, and an unhandled one is an error, not a skip.
+except (ImportError, ValueError) as error:  # pragma: no cover - needs the GTK stack
     raise unittest.SkipTest(f"fast_cache needs the GTK desktop stack: {error}")
 
 from keepass_reader import Entry

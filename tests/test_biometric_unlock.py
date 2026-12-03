@@ -6,7 +6,10 @@ from unittest.mock import MagicMock, patch
 
 try:
     import biometric_unlock as bio
-except ImportError as error:  # pragma: no cover - GTK/libsecret is Linux-only
+# ImportError is gi missing altogether, as on Windows. ValueError is gi
+# present but a typelib absent: gi.require_version raises it on a Linux
+# box without gir1.2-secret-1, and an unhandled one is an error, not a skip.
+except (ImportError, ValueError) as error:  # pragma: no cover - needs the GTK stack
     raise unittest.SkipTest(f"biometric_unlock needs the GTK desktop stack: {error}")
 
 
