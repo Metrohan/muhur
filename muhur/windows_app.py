@@ -51,7 +51,7 @@ from remote_sync import (
 from security_audit import audit_entries, audit_hibp_entries
 from totp import extract_totp_uri, merge_totp_into_notes, strip_totp_from_notes, totp_for_notes
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8733
 _MAX_JSON_BYTES = 262144

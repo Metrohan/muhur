@@ -68,7 +68,7 @@ npx wrangler d1 create muhur-sync-db
 > ⚠ Windows kasasının ana paroladan başka anahtarı yoktur. Kurtarma kodu yok ve dosya KeePassXC ile açılamaz: ana parolayı kaybedersen şifreli kopya da işe yaramaz.
 
 ### 4. Chrome / Edge / Brave Otomatik Doldurma Eklentisi
-1. [`muhur-chrome-0.3.1.zip`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-chrome-0.3.1.zip) dosyasını indirip bir klasöre çıkar.
+1. [`muhur-chrome-0.3.2.zip`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-chrome-0.3.2.zip) dosyasını indirip bir klasöre çıkar.
 2. Tarayıcıda `chrome://extensions` (Edge'de `edge://extensions`) adresine git → **Geliştirici modu**'nu aç → **Paketlenmemiş öğe yükle** → çıkardığın klasörü seç.
 3. Windows'taki Mühür penceresinde üstten **Eklenti Belirteci**'ne tıkla (panoya kopyalanır) ve eklenti ikonuna basıp belirteci yapıştır.
 

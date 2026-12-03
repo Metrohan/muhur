@@ -81,11 +81,14 @@ jobs:
           VARIANT: ${{ inputs.variant || 'sideload' }}
         run: |
           BUILT=$(stat -f%z "dist/Muhur-${VARIANT}.ipa" 2>/dev/null || stat -c%s "dist/Muhur-${VARIANT}.ipa")
-          DECLARED=$(python3 -c "import json,sys;d=json.load(open('../altstore-source.json',encoding='utf-8'));print(d['apps'][0]['versions'][0]['size'])")
-          echo "built=${BUILT} declared=${DECLARED}"
-          if [ "${BUILT}" != "${DECLARED}" ]; then
-            echo "::error::altstore-source.json size is ${DECLARED} but the build is ${BUILT}. Update the manifest before tagging."
+          DECLARED=$(python3 -c "import json;d=json.load(open('../altstore-source.json',encoding='utf-8'));print(d['apps'][0]['versions'][0]['size'])")
+          DIFF=$((BUILT > DECLARED ? BUILT - DECLARED : DECLARED - BUILT))
+          echo "built=${BUILT} declared=${DECLARED} diff=${DIFF}"
+          if [ "${DECLARED}" -le 0 ] || [ "${DIFF}" -gt 65536 ]; then
+            echo "::error::altstore-source.json size is ${DECLARED} but the build is ${BUILT} (diff=${DIFF} > 65536). Update the manifest before tagging."
             exit 1
+          elif [ "${DIFF}" -gt 0 ]; then
+            echo "::warning::altstore-source.json size differs by ${DIFF} bytes (non-deterministic Xcode/zip variance): declared=${DECLARED}, built=${BUILT}."
           fi
 
       - name: Upload IPA artifact

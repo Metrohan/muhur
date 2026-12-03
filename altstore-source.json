@@ -17,11 +17,11 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "0.3.1",
-          "date": "2026-12-02",
-          "localizedDescription": "TOTP 2FA canlı kodlar + 2FA QR tarayıcı, QR kodla cihaz eşleştirme, Apple Passwords CSV aktarımı, kayıt ekleme/düzenleme/silme (tombstone) ve yeni Mühür logosu.",
+          "version": "0.3.2",
+          "date": "2026-12-03",
+          "localizedDescription": "Windows ACL güvenliği, Windows CSV içe aktarım, Acil Durum Kiti & HIBP, TLS doğrulama uyarısı, artımlı senkronizasyon, eklenti popup düzeltmesi ve kararlı güncelleme akışı.",
           "downloadURL": "https://github.com/Metrohan/muhur/releases/latest/download/Muhur-sideload.ipa",
-          "size": 2563965,
+          "size": 2563974,
           "minOSVersion": "17.0"
         }
       ],

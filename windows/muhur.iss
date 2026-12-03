@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8E9B7D4A-3F1C-4B8E-9A2D-5C6F1E0A2B3C}
 AppName=Mühür
-AppVersion=0.3.1
+AppVersion=0.3.2
 AppPublisher=Metrohan
 AppPublisherURL=https://github.com/Metrohan/muhur
 DefaultDirName={localappdata}\Muhur
