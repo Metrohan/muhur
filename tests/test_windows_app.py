@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zipfile
 
+from platform_compat import owner_only
 import windows_app
 from windows_app import WindowsVaultState, make_handler
 from http.server import ThreadingHTTPServer
@@ -221,10 +222,6 @@ class WindowsImportRouteTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 413)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BridgeHandleTests(unittest.TestCase):
     """The id the bridge hands the extension must name one account for good.
 
@@ -397,3 +394,180 @@ class SingleInstanceTests(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=5)
             self.assertFalse(windows_app.instance_already_running("127.0.0.1", port))
+
+
+class EmergencyKitOnWindowsTests(unittest.TestCase):
+    """The README promises a printable Emergency Kit. Windows had no route to one."""
+
+    def test_kit_and_backup_are_written_owner_only(self):
+        with TemporaryDirectory() as tmp:
+            state = WindowsVaultState(data_dir=Path(tmp))
+            state.unlock("WinMaster!2026", vault_id="c" * 32)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-a")
+
+            out = state.write_kit_and_backup()
+            kit, backup = Path(out["kit"]), Path(out["backup"])
+            self.assertEqual(out["entry_count"], 1)
+            self.assertTrue(kit.exists())
+            self.assertTrue(owner_only(kit))
+            self.assertTrue(backup.exists())
+            self.assertTrue(owner_only(backup))
+
+            # the copy is the ciphertext exactly as it sits on disk
+            self.assertEqual(backup.read_bytes(), state.env_path.read_bytes())
+
+            text = kit.read_text(encoding="utf-8")
+            self.assertIn("c" * 32, text)
+            self.assertIn("envelopes.json", text)
+            # the sheet must not claim a recovery path Windows does not have
+            self.assertIn("Kurtarma kodu", text)
+            self.assertNotIn("deneme-parolasi-a", text)
+            self.assertNotIn("WinMaster!2026", text)
+
+    def test_a_locked_vault_writes_no_kit(self):
+        with TemporaryDirectory() as tmp:
+            state = WindowsVaultState(data_dir=Path(tmp))
+            state.unlock("WinMaster!2026")
+            state.lock()
+            with self.assertRaises(ValueError):
+                state.write_kit_and_backup()
+            self.assertFalse((Path(tmp) / "kit").exists())
+
+
+class HibpOnWindowsTests(unittest.TestCase):
+    """audit_hibp_entries was written and tested but no Windows route reached it."""
+
+    def _state(self, tmp):
+        state = WindowsVaultState(data_dir=Path(tmp))
+        state.unlock("WinMaster!2026")
+        return state
+
+    def test_only_a_five_character_prefix_leaves_the_machine(self):
+        from hashlib import sha1
+
+        asked = []
+        leaked = "sizan-parola"
+        suffix = sha1(leaked.encode("utf-8")).hexdigest().upper()[5:]
+
+        def fetcher(prefix):
+            asked.append(prefix)
+            return f"{suffix}:4821\r\n0000000000000000000000000000000000:1"
+
+        with TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            state.upsert_entry("Eski Forum", "meto", "https://forum.example.com", leaked)
+            state.upsert_entry("Ayni Parola", "meto2", "https://ikinci.example.com", leaked)
+            state.upsert_entry("Temiz", "meto3", "https://temiz.example.com", "baska-bir-parola")
+
+            report = state.audit_hibp(fetcher=fetcher)
+
+            # two distinct passwords, and the shared one is asked about once
+            self.assertEqual(report["checked"], 2)
+            self.assertEqual(len(asked), 2)
+            for prefix in asked:
+                self.assertEqual(len(prefix), 5)
+                self.assertNotIn(prefix, leaked)
+            self.assertNotIn(leaked, asked)
+
+            titles = sorted(b["title"] for b in report["breached"])
+            self.assertEqual(titles, ["Ayni Parola", "Eski Forum"])
+            self.assertEqual(report["breached"][0]["count"], 4821)
+
+    def test_nothing_breached_reports_an_empty_list(self):
+        with TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            state.upsert_entry("Temiz", "meto", "https://temiz.example.com", "hic-sizmamis")
+            report = state.audit_hibp(fetcher=lambda prefix: "ABCDEF0123456789:9")
+            self.assertEqual(report["breached"], [])
+            self.assertEqual(report["checked"], 1)
+
+    def test_a_locked_vault_sends_nothing(self):
+        calls = []
+        with TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            state.upsert_entry("Temiz", "meto", "https://temiz.example.com", "hic-sizmamis")
+            state.lock()
+            with self.assertRaises(ValueError):
+                state.audit_hibp(fetcher=lambda prefix: calls.append(prefix) or "")
+            self.assertEqual(calls, [])
+
+
+class NewRouteAuthTests(unittest.TestCase):
+    """Both new routes expose vault facts, so both belong behind the UI cookie."""
+
+    def _serve(self, state):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def _post(self, port, path, headers):
+        request = Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=b"{}",
+            headers={"Content-Type": "application/json", **headers},
+            method="POST",
+        )
+        with urlopen(request, timeout=10) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+
+    def test_the_extension_token_alone_reaches_neither_route(self):
+        with TemporaryDirectory() as tmp:
+            state = WindowsVaultState(data_dir=Path(tmp))
+            state.unlock("WinMaster!2026")
+            port = self._serve(state)
+            for path in ("/api/emergency-kit", "/api/audit-hibp"):
+                with self.assertRaises(HTTPError) as caught:
+                    self._post(port, path, {"X-Parola-Token": state.bridge_token})
+                caught.exception.close()
+                self.assertEqual(caught.exception.code, 401, path)
+            self.assertFalse((Path(tmp) / "kit").exists())
+
+    def test_the_ui_cookie_writes_the_kit_over_http(self):
+        with TemporaryDirectory() as tmp:
+            state = WindowsVaultState(data_dir=Path(tmp))
+            state.unlock("WinMaster!2026", vault_id="d" * 32)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-a")
+            port = self._serve(state)
+            status, payload = self._post(
+                port, "/api/emergency-kit", {"Cookie": f"muhur_sid={state.ui_session_token}"}
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(Path(payload["kit"]).exists())
+            self.assertTrue(Path(payload["backup"]).exists())
+
+
+class PlaintextSyncWarningTests(unittest.TestCase):
+    """Envelopes stay sealed over plain HTTP, but the device token does not."""
+
+    def test_which_addresses_count_as_plaintext(self):
+        plaintext = [
+            "http://sync.example.com",
+            "http://sync.example.com:8732",
+            "sync.example.com",
+            "http://192.168.1.40:8732",
+        ]
+        safe = [
+            "",
+            "https://sync.example.com",
+            "http://127.0.0.1:8732",
+            "http://localhost:8732",
+        ]
+        for url in plaintext:
+            self.assertTrue(windows_app.sync_url_is_plaintext(url), url)
+        for url in safe:
+            self.assertFalse(windows_app.sync_url_is_plaintext(url), url)
+
+    def test_the_state_route_tells_the_ui(self):
+        with TemporaryDirectory() as tmp:
+            state = WindowsVaultState(data_dir=Path(tmp))
+            state.unlock("WinMaster!2026", server_url="http://sync.example.com", vault_id="e" * 32)
+            self.assertTrue(windows_app.sync_url_is_plaintext(state.server_url))
+            state.server_url = "https://sync.example.com"
+            self.assertFalse(windows_app.sync_url_is_plaintext(state.server_url))
+
+
+if __name__ == "__main__":
+    unittest.main()

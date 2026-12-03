@@ -61,6 +61,12 @@ npx wrangler d1 create muhur-sync-db
 
 ---
 
+### 3.5 Acil Durum Kiti ve Sızıntı Taraması (1 dk, bir kere)
+1. Mühür penceresinde üstten **Acil Durum Kiti**'ne bas. İki dosya üretilir: yazdırılabilir kit ve `envelopes.json`'un şifreli bir kopyası, ikisi de yalnız senin hesabına okunabilir. Kiti yazdır, ana parolanı **yalnız kalemle** yaz ve kağıdı güvenli bir yere koy.
+2. **Güvenlik** → **Sızıntı Taraması (HIBP)** ile parolalarının bilinen sızıntılarda olup olmadığını öğrenebilirsin. Parolalar gönderilmez: her parolanın SHA-1 özetinin yalnız **ilk 5 karakteri** gider (k-anonymity).
+
+> ⚠ Windows kasasının ana paroladan başka anahtarı yoktur. Kurtarma kodu yok ve dosya KeePassXC ile açılamaz: ana parolayı kaybedersen şifreli kopya da işe yaramaz.
+
 ### 4. Chrome / Edge / Brave Otomatik Doldurma Eklentisi
 1. [`muhur-chrome-0.3.1.zip`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-chrome-0.3.1.zip) dosyasını indirip bir klasöre çıkar.
 2. Tarayıcıda `chrome://extensions` (Edge'de `edge://extensions`) adresine git → **Geliştirici modu**'nu aç → **Paketlenmemiş öğe yükle** → çıkardığın klasörü seç.

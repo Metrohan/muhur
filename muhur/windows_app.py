@@ -28,6 +28,11 @@ from urllib.request import Request, urlopen
 import uuid
 import webbrowser
 
+from emergency_kit import (
+    WINDOWS_RECOVERY_STEPS,
+    create_encrypted_vault_backup,
+    write_emergency_kit,
+)
 from import_csv import plan_import
 from platform_compat import restrict_to_owner
 from keepass_reader import Entry, generate_password
@@ -43,7 +48,7 @@ from remote_sync import (
     entry_revision_id,
     entry_tombstone_bytes,
 )
-from security_audit import audit_entries
+from security_audit import audit_entries, audit_hibp_entries
 from totp import extract_totp_uri, merge_totp_into_notes, strip_totp_from_notes, totp_for_notes
 
 APP_VERSION = "0.3.1"
@@ -131,6 +136,23 @@ def _extension_origin_allowed(origin: str | None) -> bool:
     if not origin:
         return True
     return origin.startswith(("moz-extension://", "chrome-extension://"))
+
+
+def sync_url_is_plaintext(server_url: str) -> bool:
+    """True when envelopes would travel to this address without TLS.
+
+    The envelopes stay sealed either way, but the device token rides in an
+    Authorization header, so anyone on the path can take it and then read or
+    append to the whole log. Loopback is excluded: it never leaves the machine.
+    """
+    url = (server_url or "").strip()
+    if not url:
+        return False
+    parsed = urlparse(url if "://" in url else "http://" + url)
+    if parsed.scheme == "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    return host not in ("127.0.0.1", "::1", "localhost")
 
 
 class WindowsVaultState:
@@ -308,8 +330,10 @@ class WindowsVaultState:
                 item["seq"] = int((data or {}).get("seq") or 0)
                 cur_envelopes[rec_id] = item
 
-        # 2. Pull all newer revisions
-        cursor = 0
+        # 2. Pull revisions newer than the highest seq we have already
+        # stored. A device with nothing stored starts from zero, so a
+        # fresh install still gets the whole log.
+        cursor = self.last_seq if cur_envelopes else 0
         while True:
             _, batch = client._request("POST", "/v1/pull", body={"after": cursor}, auth=True)
             if not batch:
@@ -478,6 +502,54 @@ class WindowsVaultState:
                 "fingerprint_available": False,
                 "sensor": "",
             }
+
+    def write_kit_and_backup(self, out_dir: Path | None = None) -> dict:
+        """Write the printable Emergency Kit plus a copy of the encrypted store.
+
+        The copy is the on-disk ciphertext, untouched. It is worth keeping even
+        though it cannot be opened on its own: with the master password and the
+        same vault_id it restores the vault, and without them nothing does.
+        """
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                raise ValueError("Kasa kilitli.")
+            count = len(self._entries)
+            vault_id = self.vault_id
+            server_url = self.server_url
+        directory = out_dir or (self.data_dir / "kit")
+        directory.mkdir(parents=True, exist_ok=True)
+        restrict_to_owner(directory, directory=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        kit = write_emergency_kit(
+            directory / f"muhur-acil-durum-kiti-{stamp}.html",
+            vault_name="Mühür (Windows)",
+            vault_path=str(self.env_path),
+            server_url=server_url or "(senkron kurulmadı)",
+            vault_id=vault_id or "(kurulmadı)",
+            entry_count=count,
+            recovery_steps=WINDOWS_RECOVERY_STEPS,
+        )
+        backup = ""
+        if self.env_path.exists():
+            backup = str(create_encrypted_vault_backup(self.env_path))
+        return {"kit": str(kit), "backup": backup, "entry_count": count}
+
+    def audit_hibp(self, fetcher=None) -> dict:
+        """Opt-in k-anonymity breach check. Only the first 5 SHA-1 hex chars leave."""
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                raise ValueError("Kasa kilitli.")
+            entries = list(self._entries)
+        hits = audit_hibp_entries(entries, fetcher=fetcher)
+        return {
+            "checked": len({e.password for e in entries if e.password}),
+            "breached": [
+                {"title": e.title, "username": e.username, "count": count}
+                for e, count in hits
+            ],
+        }
 
     def _prune_handles_locked(self) -> None:
         now = time.monotonic()
@@ -651,6 +723,7 @@ UI_HTML = """<!DOCTYPE html>
     <button onclick="doSync()">Senkronize Et</button>
     <button onclick="showQR()">iPhone QR</button>
     <button onclick="showAudit()">Güvenlik</button>
+    <button onclick="showKit()">Acil Durum Kiti</button>
     <button onclick="copyBridgeToken()">Eklenti Belirteci</button>
     <button onclick="checkUpdate()">Güncelleme</button>
     <button class="danger" onclick="doLock()">Kilitle</button>
@@ -673,6 +746,7 @@ UI_HTML = """<!DOCTYPE html>
     <button class="primary" style="width:100%" onclick="doUnlock()">Kilidi Aç</button>
   </div>
 
+  <div id="plain-warn" class="hidden" style="background:#78350f;color:#fde68a;border:1px solid #f59e0b;border-radius:10px;padding:10px 14px;margin:0 0 12px;font-size:12.5px"></div>
   <div id="app-view" class="grid hidden">
     <div class="card">
       <input id="q" placeholder="Başlık, kullanıcı, site ara…" oninput="renderList()">
@@ -706,10 +780,20 @@ async function api(path, body=null){
   if(!r.ok) throw new Error(d.error || 'İşlem başarısız');
   return d;
 }
+function setPlaintextWarning(st){
+  const el = document.getElementById('plain-warn');
+  if(st && st.server_plaintext){
+    el.textContent = 'Senkron sunucusu HTTPS değil. Kayıtların şifreli gider, ama cihaz belirteci açıkta gider: ağdaki biri onu alıp bütün zarfları çekebilir ve yenisini yazabilir. Yerel ağ dışında kullanıyorsan adresi https yap.';
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
+}
 async function init(){
   const st = await api('/state');
   document.getElementById('l-url').value = st.server_url || '';
   document.getElementById('l-vid').value = st.vault_id || '';
+  setPlaintextWarning(st);
   if(st.unlocked){ showUnlocked(st.entries || []); }
 }
 async function doUnlock(){
@@ -723,6 +807,7 @@ async function doUnlock(){
     document.getElementById('l-pw').value = '';
     toast(res.message);
     const st = await api('/state');
+    setPlaintextWarning(st);
     showUnlocked(st.entries || []);
   } catch(e){ toast(e.message); }
 }
@@ -862,9 +947,36 @@ async function showQR(){
     openModal(`<h3 style="margin-top:0">iPhone QR Eşleştirme (5 dk)</h3><div style="text-align:center"><img src="data:image/png;base64,${r.png_b64}" style="max-width:260px;border-radius:12px"></div><p class="sub" style="text-align:center">iPhone'da Mühür → Eşleştir → QR Kod Tara</p><button onclick="closeModal()" style="width:100%">Kapat</button>`);
   } catch(e){ toast(e.message); }
 }
+async function showKit(){
+  if(!confirm('Yazdırılabilir Acil Durum Kiti ve kasanın şifreli bir kopyası oluşturulacak. Devam?')) return;
+  try {
+    const r = await api('/emergency-kit', {});
+    openModal('<h3 style="margin-top:0">Acil Durum Kiti hazır</h3>'
+      + '<p class="sub">' + r.entry_count + ' kayıt. Her iki dosya da yalnız senin hesabına okunabilir.</p>'
+      + '<div class="row"><span>Kit (yazdır)</span></div><p class="mono" style="word-break:break-all">' + esc(r.kit) + '</p>'
+      + (r.backup ? '<div class="row"><span>Şifreli kopya</span></div><p class="mono" style="word-break:break-all">' + esc(r.backup) + '</p>' : '')
+      + '<p class="sub">Kiti yazdırdıktan sonra ana parolanı yalnız kalemle yaz. Windows kasasının ana paroladan başka anahtarı yoktur.</p>'
+      + '<button onclick="closeModal()" style="width:100%">Kapat</button>');
+  } catch(e) { toast(e.message); }
+}
+async function runHibp(){
+  if(!confirm('Sızıntı taraması için her parolanın SHA-1 özetinin yalnız ilk 5 karakteri '
+    + 'api.pwnedpasswords.com adresine gönderilir (k-anonymity). Parolalar gönderilmez. Devam?')) return;
+  toast('Taranıyor...');
+  try {
+    const r = await api('/audit-hibp', {});
+    const rows = r.breached.length
+      ? r.breached.map(b => '<div class="row"><span>' + esc(b.title) + ' / ' + esc(b.username)
+          + '</span><span>' + b.count + ' sızıntı</span></div>').join('')
+      : '<p class="sub">Taranan parolaların hiçbiri bilinen sızıntılarda görünmedi.</p>';
+    openModal('<h3 style="margin-top:0">Sızıntı Taraması</h3><p class="sub">'
+      + r.checked + ' ayrı parola tarandı · ' + r.breached.length + ' kayıt etkilenmiş</p>'
+      + rows + '<button onclick="closeModal()" style="width:100%;margin-top:10px">Kapat</button>');
+  } catch(e) { toast(e.message); }
+}
 async function showAudit(){
   const r = await api('/audit');
-  openModal(`<h3 style="margin-top:0">Güvenlik Puanı: ${r.score}/100</h3><p class="sub">${r.total} kayıt · ${r.weak_count} zayıf · ${r.reused_groups} tekrarlanan grup · ${r.totp_count} adet 2FA</p><button onclick="closeModal()" style="width:100%">Kapat</button>`);
+  openModal(`<h3 style="margin-top:0">Güvenlik Puanı: ${r.score}/100</h3><p class="sub">${r.total} kayıt · ${r.weak_count} zayıf · ${r.reused_groups} tekrarlanan grup · ${r.totp_count} adet 2FA</p><button onclick="runHibp()" class="primary" style="width:100%;margin-bottom:8px">Sızıntı Taraması (HIBP)</button><button onclick="closeModal()" style="width:100%">Kapat</button>`);
 }
 async function copyBridgeToken(){
   const r = await api('/bridge-token');
@@ -1038,6 +1150,7 @@ def make_handler(state: WindowsVaultState):
                     self._send_json(200, {
                         "unlocked": state.is_unlocked(),
                         "server_url": state.server_url,
+                        "server_plaintext": sync_url_is_plaintext(state.server_url),
                         "vault_id": state.vault_id,
                         "entries": _serialize_entries(state._entries) if state.is_unlocked() else [],
                     })
@@ -1192,6 +1305,12 @@ def make_handler(state: WindowsVaultState):
                         self._send_json(
                             200, {**summary, "entries": _serialize_entries(state._entries)}
                         )
+                        return
+                    if path == "/api/emergency-kit":
+                        self._send_json(200, state.write_kit_and_backup())
+                        return
+                    if path == "/api/audit-hibp":
+                        self._send_json(200, state.audit_hibp())
                         return
                     if path == "/api/delete-entry":
                         state.delete_entry(str(body.get("uuid") or ""))

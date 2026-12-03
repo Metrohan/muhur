@@ -33,7 +33,7 @@ Most password managers force a trade-off between proprietary cloud lock-in and c
   - **Linux (Fedora / GNOME):** Native **GTK4 + Libadwaita** dark-emerald app, KeePassXC (`.kdbx`) conflict-safe CRUD, `fprintd` fingerprint unlock (`0.13 ms` encrypted fast-cache), optional **TPM2 + polkit** hardware sealing, and **Spotlight-style global quick search** (`Super+Alt+P`).
   - **iOS (iPhone):** Native **SwiftUI** app with **Face ID** Keychain protection, live **TOTP 2FA** codes + **2FA QR camera scanner**, 1-scan **QR pairing**, Apple Passwords CSV import, and SideStore/AltStore auto-updates.
   - **Browser Autofill (Chrome / Edge / Brave / Zen / Firefox):** Closed Shadow DOM inline key badge, automatic **2FA TOTP clipboard copy** on fill, **"Update password?"** detection, safe `eTLD+1` subdomain matching, and CSPRNG password generator.
-- **Security Built In:** Local Password Health Audit (weak & reused passwords on every platform; opt-in **HIBP k-anonymity** breach check on the Linux desktop), printable **Emergency Kit** (Linux desktop), and tombstone deletion sync across devices.
+- **Security Built In:** Local Password Health Audit (weak & reused passwords), opt-in **HIBP k-anonymity** breach check, printable **Emergency Kit** with an encrypted copy of the vault, and tombstone deletion sync across devices. All of it on Linux and Windows.
 
 ---
 
@@ -96,7 +96,7 @@ sudo ./polkit/install_tpm_polkit.sh
 ```text
 muhur/
 ├── muhur/               # Core Python modules (desktop GTK4, Windows app, crypto, TOTP, QR, audit)
-├── tests/               # 74 unit tests (python3 -B -m unittest discover -s tests -v)
+├── tests/               # 86 unit tests (python3 -B -m unittest discover -s tests -v)
 ├── ios-app/             # Native SwiftUI iPhone app (Face ID, CryptoKit, TOTP, QR scanner)
 ├── zen-extension/       # Shared MV3 browser extension (Zen/Firefox + Chrome/Edge/Brave)
 ├── server-cloudflare/   # Free serverless HTTPS sync relay (Cloudflare Workers + D1)
