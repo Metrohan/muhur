@@ -247,7 +247,7 @@ class BridgeHandleTests(unittest.TestCase):
     def test_handle_is_not_a_positional_index(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-a")
             handle = self._match(state)[0]["id"]
             self.assertFalse(handle.isdigit(), handle)
             self.assertGreater(len(handle), 16)
@@ -255,8 +255,8 @@ class BridgeHandleTests(unittest.TestCase):
     def test_deleted_entry_is_not_readable_through_its_handle(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            a = state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
-            state.upsert_entry("GitHub 2", "meto2", "https://github.com", "pw-B!2")
+            a = state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-a")
+            state.upsert_entry("GitHub 2", "meto2", "https://github.com", "deneme-parolasi-b")
             handle = next(m["id"] for m in self._match(state) if m["username"] == "meto")
 
             state.delete_entry(a.uuid)
@@ -268,15 +268,15 @@ class BridgeHandleTests(unittest.TestCase):
     def test_handle_survives_the_list_shifting_under_it(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            first = state.upsert_entry("Banka", "m-1", "https://banka.example.com", "BANKA!1")
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
+            first = state.upsert_entry("Banka", "m-1", "https://banka.example.com", "deneme-parolasi-banka")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-github")
             handle = self._match(state)[0]["id"]
 
             state.delete_entry(first.uuid)
             code, payload = state.bridge_credential(handle, "https://github.com")
             self.assertEqual(code, 200)
             self.assertEqual(payload["username"], "meto")
-            self.assertEqual(payload["password"], "GITHUB!2")
+            self.assertEqual(payload["password"], "deneme-parolasi-github")
 
     def test_credential_serves_the_current_password(self):
         with TemporaryDirectory() as tmp:
@@ -293,7 +293,7 @@ class BridgeHandleTests(unittest.TestCase):
     def test_locking_invalidates_outstanding_handles(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-a")
             handle = self._match(state)[0]["id"]
 
             state.lock()
@@ -305,7 +305,7 @@ class BridgeHandleTests(unittest.TestCase):
     def test_handle_stops_working_once_it_is_too_old(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-a")
             handle = self._match(state)[0]["id"]
 
             born, entry = state._match_handles[handle]
@@ -317,53 +317,53 @@ class BridgeHandleTests(unittest.TestCase):
         """The measured data-loss case: the GitHub password landed on Mail."""
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            banka = state.upsert_entry("Banka", "m-1", "https://banka.example.com", "BANKA!1")
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
-            state.upsert_entry("Mail", "meto@e.com", "https://mail.example.com", "MAIL!3")
+            banka = state.upsert_entry("Banka", "m-1", "https://banka.example.com", "deneme-parolasi-banka")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-github")
+            state.upsert_entry("Mail", "meto@e.com", "https://mail.example.com", "deneme-parolasi-mail")
             handle = self._match(state)[0]["id"]
 
             state.delete_entry(banka.uuid)
-            code, payload = state.bridge_update(handle, "https://github.com", "meto", "YENI!9")
+            code, payload = state.bridge_update(handle, "https://github.com", "meto", "deneme-parolasi-yeni")
             self.assertEqual(code, 200)
             self.assertEqual(payload["title"], "GitHub")
 
             by_title = {e.title: e.password for e in state._entries}
-            self.assertEqual(by_title["GitHub"], "YENI!9")
-            self.assertEqual(by_title["Mail"], "MAIL!3")
+            self.assertEqual(by_title["GitHub"], "deneme-parolasi-yeni")
+            self.assertEqual(by_title["Mail"], "deneme-parolasi-mail")
 
     def test_update_refuses_a_handle_from_another_origin(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
-            state.upsert_entry("Mail", "meto@e.com", "https://mail.example.com", "MAIL!3")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-github")
+            state.upsert_entry("Mail", "meto@e.com", "https://mail.example.com", "deneme-parolasi-mail")
             handle = self._match(state)[0]["id"]
 
-            code, _ = state.bridge_update(handle, "https://mail.example.com", "x", "KACAK!9")
+            code, _ = state.bridge_update(handle, "https://mail.example.com", "x", "deneme-parolasi-kacak")
             self.assertEqual(code, 403)
             by_title = {e.title: e.password for e in state._entries}
-            self.assertEqual(by_title["Mail"], "MAIL!3")
-            self.assertEqual(by_title["GitHub"], "GITHUB!2")
+            self.assertEqual(by_title["Mail"], "deneme-parolasi-mail")
+            self.assertEqual(by_title["GitHub"], "deneme-parolasi-github")
 
     def test_update_refuses_an_index_style_id(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
-            code, payload = state.bridge_update("0", "https://github.com", "meto", "INDIS!9")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-github")
+            code, payload = state.bridge_update("0", "https://github.com", "meto", "deneme-parolasi-indis")
             self.assertEqual(code, 404)
             # No raw interpreter text reaches the extension.
             self.assertNotIn("index", payload["error"].lower())
-            self.assertEqual(state._entries[0].password, "GITHUB!2")
+            self.assertEqual(state._entries[0].password, "deneme-parolasi-github")
 
     def test_update_refuses_a_password_with_control_characters(self):
         with TemporaryDirectory() as tmp:
             state = self._vault(tmp)
-            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "deneme-parolasi-github")
             handle = self._match(state)[0]["id"]
             code, _ = state.bridge_update(
                 handle, "https://github.com", "meto", "satir" + chr(10) + "arasi"
             )
             self.assertEqual(code, 400)
-            self.assertEqual(state._entries[0].password, "GITHUB!2")
+            self.assertEqual(state._entries[0].password, "deneme-parolasi-github")
 
 
 class SingleInstanceTests(unittest.TestCase):
