@@ -12,11 +12,15 @@ POSIX and Windows disagree on the three things every vault write depends on:
   Windows it only flips the read-only bit, so a recovery kit or device token
   written with ``0o600`` stays readable by every account on the machine. The
   inherited ACL is replaced with a single grant to the current user's SID.
+* **Console encoding** - a Windows console speaks the machine's code page,
+  so printing Turkish text raises instead of printing. The streams are
+  softened once at startup rather than at every call site.
 """
 
 from __future__ import annotations
 
 import csv
+from functools import lru_cache
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -38,6 +42,27 @@ FILE_MODE = 0o600
 DIRECTORY_MODE = 0o700
 
 
+@lru_cache(maxsize=1)
+def _current_user_account() -> str | None:
+    """Return the account name as icacls prints it, or None.
+
+    icacls reports principals by name, not SID, so a DACL cannot be read
+    back against the SID alone.
+    """
+    try:
+        result = subprocess.run(
+            ["whoami"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    name = result.stdout.strip()
+    return name or None
+
+
+@lru_cache(maxsize=1)
 def _current_user_sid() -> str | None:
     """Return the current user's SID, or None when it cannot be determined.
 
@@ -59,6 +84,48 @@ def _current_user_sid() -> str | None:
     return None
 
 
+# The Windows analogues of root: 0o600 does not keep root out on POSIX
+# either, so a faithful translation keeps these and excludes everyone else.
+ROOT_EQUIVALENTS = (
+    "nt authority\\system",
+    "builtin\\administrators",
+    "s-1-5-18",
+    "s-1-5-32-544",
+)
+
+
+def _ace_principals(path: Path) -> list[str] | None:
+    """Every principal in path's DACL, or None when icacls could not read it."""
+    try:
+        result = subprocess.run(
+            ["icacls", str(path)],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    principals = []
+    for line in result.stdout.splitlines():
+        if ":(" not in line:
+            continue
+        entry = line.replace(str(path), chr(32)).strip()
+        principal = entry.rsplit(":(", 1)[0].strip()
+        if principal:
+            principals.append(principal)
+    return principals
+
+
+def _is_mine_or_root(principal: str, sid: str | None, account: str | None) -> bool:
+    """True when this principal is the current user or an OS root equivalent."""
+    name = principal.lstrip(chr(42)).strip().lower()
+    if name in ROOT_EQUIVALENTS:
+        return True
+    if sid is not None and name == sid.lower():
+        return True
+    return account is not None and name == account.lower()
+
+
 def restrict_to_owner(path: Path | str, *, directory: bool = False) -> bool:
     """Make path reachable only by its owner. True when the platform confirmed it.
 
@@ -76,36 +143,48 @@ def restrict_to_owner(path: Path | str, *, directory: bool = False) -> bool:
     sid = _current_user_sid()
     if sid is None:
         return False
-    try:
-        result = subprocess.run(
-            ["icacls", str(target), "/inheritance:r", "/grant:r", f"*{sid}:(F)"],
-            capture_output=True, text=True, timeout=30, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
+    # Three icacls facts, each measured on Windows 11:
+    #   * /inheritance:r removes only INHERITED entries.
+    #   * /grant:r replaces only the entry of the SID it names.
+    #   * /remove:g answers 'Successfully processed 0 files' for an
+    #     unresolvable SID and changes nothing.
+    # So an explicit entry for another account survived all three, and
+    # this function still returned True. /reset drops the file's own DACL
+    # and lets it inherit again, which turns those explicit entries into
+    # inherited ones that /inheritance:r can then remove.
+    restrict = ["icacls", str(target), "/inheritance:r", "/grant:r", f"*{sid}:(F)"]
+    for argv in (restrict, ["icacls", str(target), "/reset"], restrict):
+        try:
+            result = subprocess.run(
+                argv, capture_output=True, text=True, timeout=30, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if result.returncode:
+            return False
+        # Report what the DACL says, not what the commands returned.
+        if owner_only(target):
+            return True
+    return False
 
 
 def owner_only(path: Path | str) -> bool:
-    """Report whether path is restricted to its owner, per platform rules."""
+    """Report whether path is restricted to its owner, per platform rules.
+
+    On Windows this means no principal but the current user and the OS
+    root equivalents appears in the DACL. Asking only whether an entry
+    was inherited, as this did before, passed a file that another
+    account could write: being explicit is not the same as being mine.
+    """
     target = Path(path)
     if not WINDOWS:
         return target.stat().st_mode & 0o777 in (FILE_MODE, DIRECTORY_MODE)
-    try:
-        result = subprocess.run(
-            ["icacls", str(target)],
-            capture_output=True, text=True, timeout=30, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    if result.returncode:
-        return False
     sid = _current_user_sid()
-    granted = [line for line in result.stdout.splitlines() if ":(" in line]
-    if not granted or sid is None:
+    principals = _ace_principals(target)
+    if not principals or sid is None:
         return False
-    # An inherited entry is marked (I) and means another account kept access.
-    return not any("(I)" in line for line in granted)
+    account = _current_user_account()
+    return all(_is_mine_or_root(p, sid, account) for p in principals)
 
 
 def fsync_dir(directory: Path | str) -> None:
@@ -120,6 +199,36 @@ def fsync_dir(directory: Path | str) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def soften_console_encoding() -> str:
+    """Keep a Turkish status line from killing the process on a cp1252 console.
+
+    Windows picks the console code page from the machine's locale, so a
+    plain ``print`` of "açmak için" raises UnicodeEncodeError on a cp1252
+    console and the traceback replaces the message. The installer's
+    autostart entry and a PyInstaller build both run that path, and a
+    windowed build has no stdout at all. Degrading the character beats
+    losing the process, so unencodable characters become "?".
+
+    Returns what happened, so a caller can assert on it.
+    """
+    changed = []
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            changed.append(name + ":yok")
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            changed.append(name + ":degistirilemez")
+            continue
+        try:
+            reconfigure(errors="replace")
+            changed.append(name + ":replace")
+        except (OSError, ValueError):
+            changed.append(name + ":hata")
+    return " ".join(changed)
 
 
 @contextmanager

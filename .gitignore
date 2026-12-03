@@ -18,3 +18,4 @@ server-rust/target-musl/
 dist/
 build/
 *.spec
+windows/muhur.ico

@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+import unittest.mock
 
 from platform_compat import (
     WINDOWS,
@@ -105,6 +106,69 @@ class StoreWritePrimitiveTests(unittest.TestCase):
     def test_fsync_dir_succeeds_on_every_platform(self):
         with TemporaryDirectory() as tmp:
             fsync_dir(Path(tmp))
+
+
+@unittest.skipUnless(WINDOWS, "ACL davranışı Windows'a özgü")
+class ExplicitAceTests(unittest.TestCase):
+    """An explicit entry for another account is the case that got through.
+
+    A file created in a directory with no inheritable entries gets the
+    process token's default DACL as EXPLICIT entries, so this is the
+    shape the Emergency Kit and the vault backup were measured to have,
+    not a contrived one. Everyone (S-1-1-0) stands in for the foreign
+    account because it resolves on every Windows machine.
+    """
+
+    EVERYONE = chr(42) + "S-1-1-0"
+
+    def _grant_everyone(self, target: Path) -> None:
+        result = subprocess.run(
+            ["icacls", str(target), "/grant", self.EVERYONE + ":(R)"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        listing = subprocess.run(
+            ["icacls", str(target)], capture_output=True, text=True, check=False,
+        ).stdout
+        # the input is only valid if the grant really landed
+        self.assertIn("Everyone", listing)
+
+    def test_a_second_account_with_read_access_is_not_owner_only(self):
+        with TemporaryDirectory() as tmp:
+            secret = Path(tmp) / "kit.html"
+            secret.write_text("x", encoding="utf-8")
+            restrict_to_owner(secret)
+            self.assertTrue(owner_only(secret))
+            self._grant_everyone(secret)
+            self.assertFalse(owner_only(secret))
+
+    def test_restricting_removes_an_explicit_entry_it_did_not_write(self):
+        with TemporaryDirectory() as tmp:
+            secret = Path(tmp) / "yedek.json"
+            secret.write_text("x", encoding="utf-8")
+            self._grant_everyone(secret)
+            self.assertTrue(restrict_to_owner(secret))
+            listing = subprocess.run(
+                ["icacls", str(secret)],
+                capture_output=True, text=True, check=False,
+            ).stdout
+            self.assertNotIn("Everyone", listing)
+            self.assertTrue(owner_only(secret))
+
+    def test_the_report_follows_the_acl_not_the_exit_code(self):
+        """A command that exits 0 without changing the ACL must not pass."""
+        with TemporaryDirectory() as tmp:
+            secret = Path(tmp) / "jeton.txt"
+            secret.write_text("x", encoding="utf-8")
+            real_run = subprocess.run
+
+            def quiet_run(argv, **kwargs):
+                if argv[:1] == ["icacls"] and len(argv) > 2:
+                    return real_run(["cmd", "/c", "exit", "0"], **kwargs)
+                return real_run(argv, **kwargs)
+
+            with unittest.mock.patch("platform_compat.subprocess.run", quiet_run):
+                self.assertFalse(restrict_to_owner(secret))
 
 
 if __name__ == "__main__":

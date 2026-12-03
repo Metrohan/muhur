@@ -11,16 +11,43 @@ import shutil
 from platform_compat import restrict_to_owner
 
 
+KDBX_RECOVERY_STEPS = [
+    "Herhangi bir bilgisayarda <strong>KeePassXC</strong> veya <strong>Mühür</strong> kur ve "
+    "yedekteki <code>.kdbx</code> dosyasını ana parolanla aç.",
+    "Yalnız <code>evnode</code> yedeğin varsa "
+    "(<code>~/.local/share/parola-sync/backups/sync-*.db</code>), yeni bir Mühür istemcisini "
+    "<code>vault_id</code> + ana parolanla bağlayıp tüm kayıtları çözebilirsin.",
+    "Kayıp bir cihazın varsa <strong>Mühür → evnode → Bağlı cihazlar → İptal et</strong> ile "
+    "erişimini anında kes.",
+]
+
+WINDOWS_RECOVERY_STEPS = [
+    "Mühür\'ü yeniden kur, kasayı <strong>aynı ana parola</strong> ve "
+    "<strong>aynı vault_id</strong> ile aç, sonra yedeklediğin <code>envelopes.json</code> "
+    "dosyasını <code>%APPDATA%\\Muhur</code> klasörüne geri koy.",
+    "Senkron sunucun varsa dosyayı geri koymana gerek yok: yeni cihazı <code>vault_id</code> "
+    "+ ana parola ile bağla, kayıtlar sunucudan iner ve orada çözülür.",
+    "Kayıp bir cihazın varsa <strong>Bağlı cihazlar → İptal et</strong> ile erişimini kes.",
+    "<strong>Windows kasasının ana paroladan başka anahtarı yoktur.</strong> Kurtarma kodu "
+    "yok ve bu dosya <em>KeePassXC ile açılamaz</em>: ana parolayı kaybedersen yedek de "
+    "işe yaramaz.",
+]
+
+
 def build_emergency_kit_html(
     vault_name: str,
     vault_path: str,
     server_url: str,
     vault_id: str,
     entry_count: int,
+    recovery_steps: list[str] | None = None,
 ) -> str:
     """Render a clean printable single-page Emergency Kit HTML (NEVER includes master password)."""
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     esc = html.escape
+    steps = recovery_steps if recovery_steps is not None else KDBX_RECOVERY_STEPS
+    joiner = chr(10) + (' ' * 6)
+    steps_html = joiner.join(f"<li>{step}</li>" for step in steps)
     return f"""<!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -70,9 +97,7 @@ def build_emergency_kit_html(
   <div class="card">
     <h2>Kurtarma Adımları</h2>
     <ol>
-      <li>Herhangi bir bilgisayarda <strong>KeePassXC</strong> veya <strong>Mühür</strong> kur ve yedekteki <code>.kdbx</code> dosyasını ana parolanla aç.</li>
-      <li>Yalnız <code>evnode</code> yedeğin varsa (<code>~/.local/share/parola-sync/backups/sync-*.db</code>), yeni bir Mühür istemcisini <code>vault_id</code> + ana parolanla bağlayıp tüm kayıtları çözebilirsin.</li>
-      <li>Kayıp bir cihazın varsa <strong>Mühür → evnode → Bağlı cihazlar → İptal et</strong> ile erişimini anında kes.</li>
+      {steps_html}
     </ol>
   </div>
 </body>
@@ -93,11 +118,16 @@ def write_emergency_kit(target: Path, **kwargs) -> Path:
     return target
 
 
-def create_encrypted_kdbx_backup(source: Path, backup_dir: Path | None = None) -> Path:
-    """Create a timestamped owner-only copy of the encrypted .kdbx vault."""
+def create_encrypted_vault_backup(source: Path, backup_dir: Path | None = None) -> Path:
+    """Create a timestamped owner-only copy of an already encrypted vault file.
+
+    The bytes are copied exactly as they sit on disk, so this serves a
+    KeePassXC .kdbx and the Windows envelopes.json alike: both are
+    ciphertext, and neither opens without the master password.
+    """
     resolved = source.resolve()
     if not resolved.exists():
-        raise ValueError("Yedeklenecek KDBX dosyası bulunamadı.")
+        raise ValueError("Yedeklenecek kasa dosyası bulunamadı.")
     dest_dir = backup_dir or (resolved.parent / "muhur-backups")
     dest_dir.mkdir(parents=True, exist_ok=True)
     restrict_to_owner(dest_dir, directory=True)
@@ -111,3 +141,8 @@ def create_encrypted_kdbx_backup(source: Path, backup_dir: Path | None = None) -
     os.replace(tmp, target)
     restrict_to_owner(target)
     return target
+
+
+def create_encrypted_kdbx_backup(source: Path, backup_dir: Path | None = None) -> Path:
+    """Name kept for the KDBX desktop path."""
+    return create_encrypted_vault_backup(source, backup_dir)
