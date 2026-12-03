@@ -202,13 +202,30 @@ class WindowsVaultState:
         if not self.vault_id:
             self.vault_id = secrets.token_hex(16)
             self._save_config()
+        # A file that is absent means a new vault. A file that is present
+        # but unreadable means a DAMAGED vault, and the two must not share
+        # an outcome: swallowing the parse error reported an empty vault
+        # and the next save wrote over the only copy of every password.
+        self.load_error = ""
         if self.env_path.exists():
+            if self.env_path.stat().st_size == 0:
+                self.load_error = (
+                    "Kasa dosyası boş (0 bayt), yani bir yazma yarıda kalmış."
+                )
             try:
                 raw_env = json.loads(self.env_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError) as error:
+                if not self.load_error:
+                    self.load_error = (
+                        f"Kasa dosyası okunamadı ({type(error).__name__}). Dosya bozulmuş olabilir."
+                    )
+            else:
                 if isinstance(raw_env, dict):
                     self._envelopes = raw_env
-            except Exception:
-                self._envelopes = {}
+                else:
+                    self.load_error = (
+                        "Kasa dosyasının içeriği beklenen biçimde değil."
+                    )
 
     def _save_config(self) -> None:
         payload = json.dumps(
@@ -222,6 +239,8 @@ class WindowsVaultState:
         self.cfg_path.write_text(payload, encoding="utf-8")
 
     def _save_envelopes(self) -> None:
+        if self.load_error:
+            raise ValueError(self.damage_report())
         tmp = self.env_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._envelopes), encoding="utf-8")
         os.replace(tmp, self.env_path)
@@ -268,9 +287,29 @@ class WindowsVaultState:
         out.sort(key=lambda e: e.title.casefold())
         return out, failed
 
+    def damage_report(self) -> str:
+        """Why the vault file could not be read, or an empty string."""
+        if not self.load_error:
+            return ""
+        backups = self.env_path.parent / "muhur-backups"
+        return (
+            f"{self.load_error} Dosya: {self.env_path}."
+            f" Üzerine hiçbir şey yazılmadı."
+            f" Yedek varsa {backups} klasöründen bu dosyanın"
+            f" üzerine kopyala."
+            + (
+                " Yedek yoksa ve bu kasada hiç kaydın yoktuysa, sıfırdan"
+                " kurmak için dosyayı silebilirsin."
+                if self.env_path.exists() and self.env_path.stat().st_size == 0
+                else ""
+            )
+        )
+
     def unlock(self, master_password: str, server_url: str = "", vault_id: str = "", device_token: str = "") -> dict:
         if not master_password:
             raise ValueError("Ana parola gerekli.")
+        if self.load_error:
+            raise ValueError(self.damage_report())
         with self._lock:
             if server_url.strip():
                 self.server_url = server_url.strip().rstrip("/")
@@ -746,6 +785,7 @@ UI_HTML = """<!DOCTYPE html>
     <button class="primary" style="width:100%" onclick="doUnlock()">Kilidi Aç</button>
   </div>
 
+  <div id="damage-warn" class="hidden" style="background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;border-radius:10px;padding:10px 14px;margin:0 0 12px;font-size:12.5px"></div>
   <div id="plain-warn" class="hidden" style="background:#78350f;color:#fde68a;border:1px solid #f59e0b;border-radius:10px;padding:10px 14px;margin:0 0 12px;font-size:12.5px"></div>
   <div id="app-view" class="grid hidden">
     <div class="card">
@@ -780,6 +820,15 @@ async function api(path, body=null){
   if(!r.ok) throw new Error(d.error || 'İşlem başarısız');
   return d;
 }
+function setDamageWarning(st){
+  const el = document.getElementById('damage-warn');
+  if(st && st.damaged){
+    el.textContent = 'KASA DOSYASI OKUNAMADI. ' + st.damaged;
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
+}
 function setPlaintextWarning(st){
   const el = document.getElementById('plain-warn');
   if(st && st.server_plaintext){
@@ -793,7 +842,7 @@ async function init(){
   const st = await api('/state');
   document.getElementById('l-url').value = st.server_url || '';
   document.getElementById('l-vid').value = st.vault_id || '';
-  setPlaintextWarning(st);
+  setPlaintextWarning(st); setDamageWarning(st);
   if(st.unlocked){ showUnlocked(st.entries || []); }
 }
 async function doUnlock(){
@@ -807,7 +856,7 @@ async function doUnlock(){
     document.getElementById('l-pw').value = '';
     toast(res.message);
     const st = await api('/state');
-    setPlaintextWarning(st);
+    setPlaintextWarning(st); setDamageWarning(st);
     showUnlocked(st.entries || []);
   } catch(e){ toast(e.message); }
 }
@@ -1151,6 +1200,7 @@ def make_handler(state: WindowsVaultState):
                         "unlocked": state.is_unlocked(),
                         "server_url": state.server_url,
                         "server_plaintext": sync_url_is_plaintext(state.server_url),
+            "damaged": state.damage_report(),
                         "vault_id": state.vault_id,
                         "entries": _serialize_entries(state._entries) if state.is_unlocked() else [],
                     })

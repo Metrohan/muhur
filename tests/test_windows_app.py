@@ -2,6 +2,7 @@ from base64 import b64encode
 import contextlib
 import io
 import json
+import shutil
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zipfile
 
+from emergency_kit import create_encrypted_vault_backup
 from platform_compat import owner_only, soften_console_encoding
 import windows_app
 from windows_app import WindowsVaultState, make_handler
@@ -597,6 +599,118 @@ class ConsoleEncodingTests(unittest.TestCase):
         with mock.patch.object(sys, "stdout", None), \
                 mock.patch.object(sys, "stderr", None):
             self.assertEqual(soften_console_encoding(), "stdout:yok stderr:yok")
+
+
+class DamagedVaultTests(unittest.TestCase):
+    """A half written vault file must not be mistaken for an empty one.
+
+    Measured before the fix: removing ONE byte from envelopes.json made a
+    three account vault open with the message "Kasa acildi" and zero
+    entries, and saving one entry then took the file from 1314 bytes to 426
+    with every password gone.
+    """
+
+    MASTER = "DamagedVaultTest!2026"
+
+    def _populated(self, data_dir: Path) -> bytes:
+        state = windows_app.WindowsVaultState(data_dir=data_dir)
+        state.unlock(self.MASTER)
+        state.upsert_entry("Banka", "ben", "https://banka.example.com",
+                           "deneme-parolasi-1", totp_raw="JBSWY3DPEHPK3PXP")
+        state.upsert_entry("Mail", "ben", "https://mail.example.com", "deneme-parolasi-2")
+        state.lock()
+        return state.env_path.read_bytes()
+
+    def test_one_missing_byte_refuses_instead_of_opening_empty(self):
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "veri"
+            raw = self._populated(data)
+            (data / "envelopes.json").write_bytes(raw[:-1])
+            state = windows_app.WindowsVaultState(data_dir=data)
+            with self.assertRaises(ValueError) as caught:
+                state.unlock(self.MASTER)
+            message = str(caught.exception)
+            self.assertIn("envelopes.json", message)
+            self.assertIn("yazilmadi", message.replace(chr(305), "i"))
+
+    def test_a_damaged_vault_refuses_the_public_write_path(self):
+        """This one passes through the lock check, not the write guard."""
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "veri"
+            raw = self._populated(data)
+            damaged = raw[: len(raw) // 2]
+            (data / "envelopes.json").write_bytes(damaged)
+            state = windows_app.WindowsVaultState(data_dir=data)
+            with self.assertRaises(ValueError):
+                state.upsert_entry("Yeni", "y", "https://y.example.com", "deneme-parolasi-9")
+            self.assertEqual((data / "envelopes.json").read_bytes(), damaged)
+
+    def test_the_write_guard_itself_refuses_a_damaged_file(self):
+        """The guard is reached directly, because nothing else reaches it.
+
+        With load_error set, unlock refuses, so the key stays None and
+        upsert_entry stops at the lock check: the public path never gets
+        as far as the save. Removing this guard broke no test until the
+        test called it, which is the only reason it is called here.
+        """
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "veri"
+            raw = self._populated(data)
+            damaged = raw[:-1]
+            (data / "envelopes.json").write_bytes(damaged)
+            state = windows_app.WindowsVaultState(data_dir=data)
+            with self.assertRaises(ValueError):
+                state._save_envelopes()
+            self.assertEqual((data / "envelopes.json").read_bytes(), damaged)
+
+    def test_an_absent_file_still_opens_as_a_new_vault(self):
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "veri"
+            state = windows_app.WindowsVaultState(data_dir=data)
+            self.assertEqual(state.damage_report(), "")
+            result = state.unlock(self.MASTER)
+            self.assertTrue(result.get("ok"))
+            self.assertEqual(len(state._entries), 0)
+
+    def test_the_encrypted_copy_brings_every_account_back(self):
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "veri"
+            self._populated(data)
+            backup = create_encrypted_vault_backup(data / "envelopes.json")
+            (data / "envelopes.json").unlink()
+            shutil.copyfile(backup, data / "envelopes.json")
+            state = windows_app.WindowsVaultState(data_dir=data)
+            state.unlock(self.MASTER)
+            self.assertEqual(
+                sorted((e.title, e.password) for e in state._entries),
+                [("Banka", "deneme-parolasi-1"), ("Mail", "deneme-parolasi-2")],
+            )
+            # and the second factor survives the round trip, not just the password
+            handle = state.bridge_match("https://banka.example.com")[1]["matches"][0]["id"]
+            _, credential = state.bridge_credential(handle, "https://banka.example.com")
+            self.assertEqual(len(str(credential.get("totp"))), 6)
+
+    def test_the_state_route_warns_before_the_password_is_typed(self):
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "veri"
+            raw = self._populated(data)
+            (data / "envelopes.json").write_bytes(raw[:-1])
+            state = windows_app.WindowsVaultState(data_dir=data)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            request = Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/state",
+                headers={"Cookie": f"muhur_sid={state.ui_session_token}"},
+            )
+            with urlopen(request, timeout=10) as response:
+                status = response.status
+                payload = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(status, 200)
+            self.assertIn("envelopes.json", payload["damaged"])
+            # and the UI learns this without the master password
+            self.assertFalse(payload["unlocked"])
 
 
 if __name__ == "__main__":
