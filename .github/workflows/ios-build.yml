@@ -75,6 +75,19 @@ jobs:
           (cd dist && zip -qr "Muhur-${VARIANT}.ipa" Payload)
           ls -lh "dist/Muhur-${VARIANT}.ipa"
 
+      - name: Check the declared IPA size matches the build
+        working-directory: ios-app
+        env:
+          VARIANT: ${{ inputs.variant || 'sideload' }}
+        run: |
+          BUILT=$(stat -f%z "dist/Muhur-${VARIANT}.ipa" 2>/dev/null || stat -c%s "dist/Muhur-${VARIANT}.ipa")
+          DECLARED=$(python3 -c "import json,sys;d=json.load(open('../altstore-source.json',encoding='utf-8'));print(d['apps'][0]['versions'][0]['size'])")
+          echo "built=${BUILT} declared=${DECLARED}"
+          if [ "${BUILT}" != "${DECLARED}" ]; then
+            echo "::error::altstore-source.json size is ${DECLARED} but the build is ${BUILT}. Update the manifest before tagging."
+            exit 1
+          fi
+
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
