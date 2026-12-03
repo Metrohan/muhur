@@ -201,7 +201,8 @@ async function refresh() {
       el("locked-vault-name").textContent = data.vault || "Kasa kilitli";
       el("locked-desc").textContent = data.fingerprint_available
         ? "Parmağını sensöre dokundur…"
-        : "Parmak izi sensörü bulunamadı.";
+        : "Parmak izi sensörü yok. Kasayı Mühür penceresinden aç.";
+      el("fp-unlock-btn").classList.toggle("hidden", !data.fingerprint_available);
       showView("view-locked");
       if (data.fingerprint_available && !autoUnlockedThisOpen) {
         autoUnlockedThisOpen = true;
@@ -248,6 +249,7 @@ el("lock-btn").addEventListener("click", async () => {
 
 async function triggerFingerprintUnlock() {
   const btn = el("fp-unlock-btn");
+  if (btn.classList.contains("hidden")) return;
   btn.disabled = true;
   btn.textContent = "Parmağını sensöre dokundur…";
   try {
