@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zipfile
 
+import windows_app
 from windows_app import WindowsVaultState, make_handler
 from http.server import ThreadingHTTPServer
 
@@ -222,3 +223,177 @@ class WindowsImportRouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BridgeHandleTests(unittest.TestCase):
+    """The id the bridge hands the extension must name one account for good.
+
+    It used to be the entry's position in the list. The list is rebuilt on
+    every change, so after a delete or a sync the same id named a different
+    account: reading it returned the wrong password and writing it overwrote
+    the wrong account.
+    """
+
+    def _vault(self, tmp):
+        state = WindowsVaultState(data_dir=Path(tmp))
+        state.unlock("WinMaster!2026")
+        return state
+
+    def _match(self, state, origin="https://github.com"):
+        code, payload = state.bridge_match(origin)
+        self.assertEqual(code, 200)
+        return payload["matches"]
+
+    def test_handle_is_not_a_positional_index(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
+            handle = self._match(state)[0]["id"]
+            self.assertFalse(handle.isdigit(), handle)
+            self.assertGreater(len(handle), 16)
+
+    def test_deleted_entry_is_not_readable_through_its_handle(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            a = state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
+            state.upsert_entry("GitHub 2", "meto2", "https://github.com", "pw-B!2")
+            handle = next(m["id"] for m in self._match(state) if m["username"] == "meto")
+
+            state.delete_entry(a.uuid)
+            code, payload = state.bridge_credential(handle, "https://github.com")
+            self.assertEqual(code, 404)
+            # The point of the test: not the neighbour's password.
+            self.assertNotIn("password", payload)
+
+    def test_handle_survives_the_list_shifting_under_it(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            first = state.upsert_entry("Banka", "m-1", "https://banka.example.com", "BANKA!1")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
+            handle = self._match(state)[0]["id"]
+
+            state.delete_entry(first.uuid)
+            code, payload = state.bridge_credential(handle, "https://github.com")
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["username"], "meto")
+            self.assertEqual(payload["password"], "GITHUB!2")
+
+    def test_credential_serves_the_current_password(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            e = state.upsert_entry("GitHub", "meto", "https://github.com/login", "eski")
+            handle = self._match(state)[0]["id"]
+            state.upsert_entry(
+                "GitHub", "meto", "https://github.com/login", "yeni", existing_uuid=e.uuid
+            )
+            code, payload = state.bridge_credential(handle, "https://github.com")
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["password"], "yeni")
+
+    def test_locking_invalidates_outstanding_handles(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
+            handle = self._match(state)[0]["id"]
+
+            state.lock()
+            state.unlock("WinMaster!2026")
+            code, payload = state.bridge_credential(handle, "https://github.com")
+            self.assertEqual(code, 404)
+            self.assertNotIn("password", payload)
+
+    def test_handle_stops_working_once_it_is_too_old(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "pw-A!1")
+            handle = self._match(state)[0]["id"]
+
+            born, entry = state._match_handles[handle]
+            state._match_handles[handle] = (born - (windows_app.MATCH_HANDLE_TTL + 1), entry)
+            code, _ = state.bridge_credential(handle, "https://github.com")
+            self.assertEqual(code, 404)
+
+    def test_update_writes_to_the_account_the_extension_was_shown(self):
+        """The measured data-loss case: the GitHub password landed on Mail."""
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            banka = state.upsert_entry("Banka", "m-1", "https://banka.example.com", "BANKA!1")
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
+            state.upsert_entry("Mail", "meto@e.com", "https://mail.example.com", "MAIL!3")
+            handle = self._match(state)[0]["id"]
+
+            state.delete_entry(banka.uuid)
+            code, payload = state.bridge_update(handle, "https://github.com", "meto", "YENI!9")
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["title"], "GitHub")
+
+            by_title = {e.title: e.password for e in state._entries}
+            self.assertEqual(by_title["GitHub"], "YENI!9")
+            self.assertEqual(by_title["Mail"], "MAIL!3")
+
+    def test_update_refuses_a_handle_from_another_origin(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
+            state.upsert_entry("Mail", "meto@e.com", "https://mail.example.com", "MAIL!3")
+            handle = self._match(state)[0]["id"]
+
+            code, _ = state.bridge_update(handle, "https://mail.example.com", "x", "KACAK!9")
+            self.assertEqual(code, 403)
+            by_title = {e.title: e.password for e in state._entries}
+            self.assertEqual(by_title["Mail"], "MAIL!3")
+            self.assertEqual(by_title["GitHub"], "GITHUB!2")
+
+    def test_update_refuses_an_index_style_id(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
+            code, payload = state.bridge_update("0", "https://github.com", "meto", "INDIS!9")
+            self.assertEqual(code, 404)
+            # No raw interpreter text reaches the extension.
+            self.assertNotIn("index", payload["error"].lower())
+            self.assertEqual(state._entries[0].password, "GITHUB!2")
+
+    def test_update_refuses_a_password_with_control_characters(self):
+        with TemporaryDirectory() as tmp:
+            state = self._vault(tmp)
+            state.upsert_entry("GitHub", "meto", "https://github.com/login", "GITHUB!2")
+            handle = self._match(state)[0]["id"]
+            code, _ = state.bridge_update(
+                handle, "https://github.com", "meto", "satir" + chr(10) + "arasi"
+            )
+            self.assertEqual(code, 400)
+            self.assertEqual(state._entries[0].password, "GITHUB!2")
+
+
+class SingleInstanceTests(unittest.TestCase):
+    """Two copies of the app must not serve the same loopback port."""
+
+    def test_server_refuses_a_port_that_is_already_listening(self):
+        with TemporaryDirectory() as tmp:
+            state = WindowsVaultState(data_dir=Path(tmp))
+            first = windows_app.SingleInstanceServer(("127.0.0.1", 0), make_handler(state))
+            port = first.server_address[1]
+            try:
+                with self.assertRaises(OSError):
+                    second = windows_app.SingleInstanceServer(
+                        ("127.0.0.1", port), make_handler(state)
+                    )
+                    second.server_close()
+            finally:
+                first.server_close()
+
+    def test_instance_already_running_sees_a_listener(self):
+        with TemporaryDirectory() as tmp:
+            state = WindowsVaultState(data_dir=Path(tmp))
+            server = windows_app.SingleInstanceServer(("127.0.0.1", 0), make_handler(state))
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(windows_app.instance_already_running("127.0.0.1", port))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+            self.assertFalse(windows_app.instance_already_running("127.0.0.1", port))

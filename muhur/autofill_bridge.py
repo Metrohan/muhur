@@ -119,6 +119,12 @@ def load_or_create_bridge_token(path: Path = DEFAULT_BRIDGE_TOKEN_FILE) -> str:
     return token
 
 
+# How long a handle handed to the extension stays redeemable, and how many
+# we keep at once.
+MATCH_HANDLE_TTL = 300.0
+MATCH_HANDLE_MAX = 512
+
+
 @dataclass
 class BridgeState:
     token: str
@@ -135,6 +141,7 @@ class BridgeState:
     def __post_init__(self):
         self._lock = threading.Lock()
         self._entries: list[Entry] = []
+        self._match_handles: dict[str, tuple[float, Entry]] = {}
         self._vault_name: str = ""
         self._unlocked_at: float = 0.0
 
@@ -160,7 +167,37 @@ class BridgeState:
     def lock(self) -> None:
         with self._lock:
             self._entries = []
+            self._match_handles.clear()
             self._unlocked_at = 0.0
+
+    def _prune_handles_locked(self) -> None:
+        now = time.monotonic()
+        for handle in [h for h, (born, _) in self._match_handles.items()
+                       if now - born > MATCH_HANDLE_TTL]:
+            del self._match_handles[handle]
+        while len(self._match_handles) > MATCH_HANDLE_MAX:
+            self._match_handles.pop(next(iter(self._match_handles)))
+
+    def _mint_handle_locked(self, entry: Entry) -> str:
+        handle = secrets.token_urlsafe(18)
+        self._match_handles[handle] = (time.monotonic(), entry)
+        return handle
+
+    def _resolve_handle_locked(self, handle: str) -> Entry | None:
+        """Resolve a handle minted by the match call.
+
+        The handle names the entry the extension was actually shown. A list
+        index cannot: the entry list is rebuilt on every unlock and every
+        edit, so the same index can come to name a different account.
+        """
+        item = self._match_handles.get(str(handle))
+        if item is None:
+            return None
+        born, entry = item
+        if time.monotonic() - born > MATCH_HANDLE_TTL:
+            del self._match_handles[str(handle)]
+            return None
+        return entry
 
     def unlock_with_fingerprint(self) -> tuple[bool, str]:
         prefs = self.prefs_loader()
@@ -223,12 +260,13 @@ class BridgeState:
             self._unlocked_at = time.monotonic()
             exact_matches = []
             sub_matches = []
-            for idx, entry in enumerate(self._entries):
+            self._prune_handles_locked()
+            for entry in self._entries:
                 kind = origin_match_kind(norm, entry.url)
                 if kind is None:
                     continue
                 item = {
-                    "id": str(idx),
+                    "id": self._mint_handle_locked(entry),
                     "title": entry.title,
                     "username": entry.username,
                     "url": entry.url,
@@ -249,10 +287,8 @@ class BridgeState:
             norm = normalize_https_origin(origin)
             if norm is None:
                 return 400, {"error": "Yalnız HTTPS origin adresleri desteklenir."}
-            try:
-                idx = int(entry_id)
-                entry = self._entries[idx]
-            except (ValueError, IndexError):
+            entry = self._resolve_handle_locked(entry_id)
+            if entry is None:
                 return 404, {"error": "Kayıt bulunamadı."}
             if origin_match_kind(norm, entry.url) is None:
                 return 403, {"error": "Origin uyuşmazlığı nedeniyle doldurma reddedildi."}
@@ -370,10 +406,8 @@ class BridgeState:
             self._expire_if_needed()
             if not self._entries:
                 return 423, {"error": "Kasa kilitli."}
-            try:
-                idx = int(entry_id)
-                original = self._entries[idx]
-            except (ValueError, IndexError):
+            original = self._resolve_handle_locked(entry_id)
+            if original is None:
                 return 404, {"error": "Güncellenecek kayıt bulunamadı."}
             if origin_match_kind(norm, original.url) is None:
                 return 403, {"error": "Origin uyuşmazlığı nedeniyle güncelleme reddedildi."}

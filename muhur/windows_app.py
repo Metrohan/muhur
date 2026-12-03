@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ import uuid
 import webbrowser
 
 from import_csv import plan_import
+from platform_compat import restrict_to_owner
 from keepass_reader import Entry, generate_password
 from qr_code import build_pairing_uri, render_qr_png
 from record_v1 import open_record, seal
@@ -48,6 +50,10 @@ APP_VERSION = "0.3.1"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8733
 _MAX_JSON_BYTES = 262144
+# How long a handle handed to the extension stays redeemable, and how many
+# we keep at once.
+MATCH_HANDLE_TTL = 300.0
+MATCH_HANDLE_MAX = 512
 # A password export is far larger than any other request this server takes.
 _MAX_IMPORT_BYTES = 12 * 1024 * 1024
 # An oversized upload is drained up to this bound before the refusal is sent,
@@ -146,6 +152,7 @@ class WindowsVaultState:
         self._key: bytes | None = None
         self._entries: list[Entry] = []
         self._envelopes: dict[str, dict] = {}
+        self._match_handles: dict[str, tuple[float, Entry]] = {}
         self._unlocked_at: float = 0.0
         self.server_url: str = ""
         self.vault_id: str = ""
@@ -220,6 +227,7 @@ class WindowsVaultState:
         with self._lock:
             self._key = None
             self._entries = []
+            self._match_handles.clear()
             self._unlocked_at = 0.0
 
     def _decrypt_all_locked(self, key: bytes) -> tuple[list[Entry], int]:
@@ -471,6 +479,35 @@ class WindowsVaultState:
                 "sensor": "",
             }
 
+    def _prune_handles_locked(self) -> None:
+        now = time.monotonic()
+        for handle in [h for h, (born, _) in self._match_handles.items()
+                       if now - born > MATCH_HANDLE_TTL]:
+            del self._match_handles[handle]
+        while len(self._match_handles) > MATCH_HANDLE_MAX:
+            self._match_handles.pop(next(iter(self._match_handles)))
+
+    def _mint_handle_locked(self, entry: Entry) -> str:
+        handle = secrets.token_urlsafe(18)
+        self._match_handles[handle] = (time.monotonic(), entry)
+        return handle
+
+    def _resolve_handle_locked(self, handle: str) -> Entry | None:
+        """Resolve a handle minted by bridge_match.
+
+        The handle names the entry the extension was actually shown. A list
+        index cannot: the entry list is rebuilt on every change, so after a
+        delete or a sync the same index names a different account.
+        """
+        item = self._match_handles.get(str(handle))
+        if item is None:
+            return None
+        born, entry = item
+        if time.monotonic() - born > MATCH_HANDLE_TTL:
+            del self._match_handles[str(handle)]
+            return None
+        return entry
+
     def bridge_match(self, origin: str) -> tuple[int, dict]:
         with self._lock:
             self._expire_if_needed()
@@ -481,12 +518,13 @@ class WindowsVaultState:
                 return 400, {"error": "Yalnız HTTPS origin adresleri desteklenir."}
             self._unlocked_at = time.monotonic()
             exact, sub = [], []
-            for idx, e in enumerate(self._entries):
+            self._prune_handles_locked()
+            for e in self._entries:
                 kind = _origin_match_kind(norm, e.url)
                 if kind is None:
                     continue
                 item = {
-                    "id": str(idx),
+                    "id": self._mint_handle_locked(e),
                     "title": e.title,
                     "username": e.username,
                     "url": e.url,
@@ -504,9 +542,13 @@ class WindowsVaultState:
             norm = _normalize_https_origin(origin)
             if norm is None:
                 return 400, {"error": "Yalnız HTTPS origin adresleri desteklenir."}
-            try:
-                entry = self._entries[int(entry_id)]
-            except (ValueError, IndexError):
+            shown = self._resolve_handle_locked(entry_id)
+            if shown is None:
+                return 404, {"error": "Kayıt bulunamadı."}
+            # Serve what the vault holds now, not the snapshot: an entry
+            # deleted since the match must not stay readable.
+            entry = next((e for e in self._entries if e.uuid == shown.uuid), None)
+            if entry is None:
                 return 404, {"error": "Kayıt bulunamadı."}
             if _origin_match_kind(norm, entry.url) is None:
                 return 403, {"error": "Origin uyuşmazlığı."}
@@ -522,6 +564,44 @@ class WindowsVaultState:
                 resp["totp"] = code.code
                 resp["totp_remaining"] = code.remaining
             return 200, resp
+
+    def bridge_update(
+        self, entry_id: str, origin: str, username: str, password: str
+    ) -> tuple[int, dict]:
+        """Replace one entry's password on behalf of the extension.
+
+        Writing needs the same origin gate as reading: without it a handle for
+        one site can rewrite an entry belonging to another.
+        """
+        bad = (chr(13), chr(10), chr(0))
+        if not password or any(c in password for c in bad):
+            return 400, {"error": "Geçersiz parola."}
+        with self._lock:
+            self._expire_if_needed()
+            if self._key is None:
+                return 423, {"error": "Kasa kilitli."}
+            norm = _normalize_https_origin(origin)
+            if norm is None:
+                return 400, {"error": "Yalnız HTTPS origin adresleri desteklenir."}
+            shown = self._resolve_handle_locked(entry_id)
+            if shown is None:
+                return 404, {"error": "Güncellenecek kayıt bulunamadı."}
+            if _origin_match_kind(norm, shown.url) is None:
+                return 403, {"error": "Origin uyuşmazlığı nedeniyle güncelleme reddedildi."}
+            current = next((e for e in self._entries if e.uuid == shown.uuid), None)
+            if current is None:
+                return 404, {"error": "Güncellenecek kayıt bulunamadı."}
+            self._unlocked_at = time.monotonic()
+        entry = self.upsert_entry(
+            current.title,
+            str(username or current.username),
+            current.url,
+            password,
+            notes=strip_totp_from_notes(current.notes),
+            totp_raw=extract_totp_uri(current.notes) or "",
+            existing_uuid=current.uuid,
+        )
+        return 200, {"ok": True, "title": entry.title, "updated": True}
 
 
 UI_HTML = """<!DOCTYPE html>
@@ -1061,21 +1141,13 @@ def make_handler(state: WindowsVaultState):
                         self._send_json(400, {"error": str(err)}, origin)
                     return
                 if path == "/v1/update":
-                    try:
-                        idx = int(str(body.get("id") or "-1"))
-                        orig = state._entries[idx]
-                        e = state.upsert_entry(
-                            orig.title,
-                            str(body.get("username") or orig.username),
-                            orig.url,
-                            str(body.get("password") or ""),
-                            notes=strip_totp_from_notes(orig.notes),
-                            totp_raw=extract_totp_uri(orig.notes) or "",
-                            existing_uuid=orig.uuid,
-                        )
-                        self._send_json(200, {"ok": True, "title": e.title, "updated": True}, origin)
-                    except Exception as err:
-                        self._send_json(400, {"error": str(err)}, origin)
+                    st, pl = state.bridge_update(
+                        str(body.get("id") or ""),
+                        str(body.get("origin") or ""),
+                        str(body.get("username") or ""),
+                        str(body.get("password") or ""),
+                    )
+                    self._send_json(st, pl, origin)
                     return
                 self._send_json(404, {"error": "Bulunamadı."}, origin)
                 return
@@ -1153,18 +1225,63 @@ def open_app_window(url: str) -> None:
     webbrowser.open(url)
 
 
+class SingleInstanceServer(ThreadingHTTPServer):
+    """Refuse to share the port with a second copy of the app.
+
+    On Windows SO_REUSEADDR lets a process bind an address another process is
+    already listening on. The installer sets up both an autostart task and a
+    desktop shortcut, so the default install would end up with two instances
+    on 127.0.0.1:8733, each with its own vault, its own bridge token and its
+    own launch nonce, and requests landing on whichever socket Windows chose.
+    """
+
+    allow_reuse_address = False
+
+
+def instance_already_running(
+    host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, timeout: float = 0.6
+) -> bool:
+    """True when something already accepts connections on the app's port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(timeout)
+        return probe.connect_ex((host, port)) == 0
+
+
 def main() -> int:
     state = WindowsVaultState()
-    server = ThreadingHTTPServer((DEFAULT_HOST, DEFAULT_PORT), make_handler(state))
+    launch_file = state.data_dir / "launch.url"
+    if instance_already_running():
+        # Hand the window to the instance that owns the port instead of
+        # starting a second one.
+        if "--headless" in sys.argv:
+            print("Mühür zaten çalışıyor, ikinci örnek başlatılmadı.")
+            return 0
+        try:
+            open_app_window(launch_file.read_text(encoding="utf-8").strip())
+        except OSError:
+            print(
+                "Mühür zaten çalışıyor ama pencere adresi okunamadı. "
+                "Çalışan örneği kapatıp yeniden dene."
+            )
+            return 1
+        return 0
+    server = SingleInstanceServer((DEFAULT_HOST, DEFAULT_PORT), make_handler(state))
     launch_url = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/launch?t={state.launch_nonce}"
+    launch_file.write_text(launch_url + chr(10), encoding="utf-8")
+    restrict_to_owner(launch_file)
     if "--headless" not in sys.argv:
         threading.Timer(0.4, open_app_window, args=(launch_url,)).start()
+    else:
+        # serve_forever never returns, so an unflushed line would never appear.
+        print(f"Mühür köprüsü dinliyor: http://{DEFAULT_HOST}:{DEFAULT_PORT}", flush=True)
+        print("Pencereyi açmak için Mühür kısayoluna bas.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        launch_file.unlink(missing_ok=True)
     return 0
 
 
