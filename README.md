@@ -96,7 +96,7 @@ sudo ./polkit/install_tpm_polkit.sh
 ```text
 muhur/
 ├── muhur/               # Core Python modules (desktop GTK4, Windows app, crypto, TOTP, QR, audit)
-├── tests/               # 86 unit tests (python3 -B -m unittest discover -s tests -v)
+├── tests/               # 91 unit tests (python3 -B -m unittest discover -s tests -v)
 ├── ios-app/             # Native SwiftUI iPhone app (Face ID, CryptoKit, TOTP, QR scanner)
 ├── zen-extension/       # Shared MV3 browser extension (Zen/Firefox + Chrome/Edge/Brave)
 ├── server-cloudflare/   # Free serverless HTTPS sync relay (Cloudflare Workers + D1)
