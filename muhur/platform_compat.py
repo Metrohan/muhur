@@ -12,6 +12,9 @@ POSIX and Windows disagree on the three things every vault write depends on:
   Windows it only flips the read-only bit, so a recovery kit or device token
   written with ``0o600`` stays readable by every account on the machine. The
   inherited ACL is replaced with a single grant to the current user's SID.
+* **Console encoding** - a Windows console speaks the machine's code page,
+  so printing Turkish text raises instead of printing. The streams are
+  softened once at startup rather than at every call site.
 """
 
 from __future__ import annotations
@@ -120,6 +123,36 @@ def fsync_dir(directory: Path | str) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def soften_console_encoding() -> str:
+    """Keep a Turkish status line from killing the process on a cp1252 console.
+
+    Windows picks the console code page from the machine's locale, so a
+    plain ``print`` of "açmak için" raises UnicodeEncodeError on a cp1252
+    console and the traceback replaces the message. The installer's
+    autostart entry and a PyInstaller build both run that path, and a
+    windowed build has no stdout at all. Degrading the character beats
+    losing the process, so unencodable characters become "?".
+
+    Returns what happened, so a caller can assert on it.
+    """
+    changed = []
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            changed.append(name + ":yok")
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            changed.append(name + ":degistirilemez")
+            continue
+        try:
+            reconfigure(errors="replace")
+            changed.append(name + ":replace")
+        except (OSError, ValueError):
+            changed.append(name + ":hata")
+    return " ".join(changed)
 
 
 @contextmanager

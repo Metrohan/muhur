@@ -25,6 +25,7 @@ from fast_cache import (
 )
 from kdbx_sync import KdbxConflictError, safe_add_in_place, safe_edit_in_place, snapshot_file
 from keepass_reader import Entry, generate_password, read_database
+from platform_compat import soften_console_encoding
 from totp import totp_for_notes
 
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
@@ -595,6 +596,7 @@ def create_server(state: BridgeState, host: str = DEFAULT_BRIDGE_HOST, port: int
 
 
 def main() -> int:
+    soften_console_encoding()
     token = load_or_create_bridge_token()
     state = BridgeState(token=token)
     server = create_server(state)

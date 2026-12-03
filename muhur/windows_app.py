@@ -34,7 +34,7 @@ from emergency_kit import (
     write_emergency_kit,
 )
 from import_csv import plan_import
-from platform_compat import restrict_to_owner
+from platform_compat import restrict_to_owner, soften_console_encoding
 from keepass_reader import Entry, generate_password
 from qr_code import build_pairing_uri, render_qr_png
 from record_v1 import open_record, seal
@@ -1367,6 +1367,7 @@ def instance_already_running(
 
 
 def main() -> int:
+    soften_console_encoding()
     state = WindowsVaultState()
     launch_file = state.data_dir / "launch.url"
     if instance_already_running():

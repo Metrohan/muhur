@@ -1,15 +1,18 @@
 from base64 import b64encode
+import contextlib
 import io
 import json
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zipfile
 
-from platform_compat import owner_only
+from platform_compat import owner_only, soften_console_encoding
 import windows_app
 from windows_app import WindowsVaultState, make_handler
 from http.server import ThreadingHTTPServer
@@ -567,6 +570,33 @@ class PlaintextSyncWarningTests(unittest.TestCase):
             self.assertTrue(windows_app.sync_url_is_plaintext(state.server_url))
             state.server_url = "https://sync.example.com"
             self.assertFalse(windows_app.sync_url_is_plaintext(state.server_url))
+
+
+class ConsoleEncodingTests(unittest.TestCase):
+    """A Turkish status line must not be able to kill the process."""
+
+    def test_a_cp1252_console_degrades_the_character_not_the_process(self):
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding="cp1252")
+        with contextlib.redirect_stdout(stream):
+            with self.assertRaises(UnicodeEncodeError):
+                print("Mühür kısayoluna bas.")
+                stream.flush()
+            self.assertEqual(
+                soften_console_encoding().split()[0], "stdout:replace"
+            )
+            print("Mühür kısayoluna bas.")
+            stream.flush()
+        written = raw.getvalue().decode("cp1252")
+        # the sentence survives; only the character Windows cannot spell is lost
+        self.assertIn("Mühür k", written)
+        self.assertIn("sayoluna bas.", written)
+        self.assertIn("?", written)
+
+    def test_a_windowed_build_has_no_stdout_and_must_not_raise(self):
+        with mock.patch.object(sys, "stdout", None), \
+                mock.patch.object(sys, "stderr", None):
+            self.assertEqual(soften_console_encoding(), "stdout:yok stderr:yok")
 
 
 if __name__ == "__main__":
