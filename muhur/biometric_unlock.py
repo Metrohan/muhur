@@ -94,14 +94,21 @@ def has_vault_secret(vault_path: Path) -> bool:
 
 
 def store_vault_secret(vault_path: Path, master_password: str) -> None:
-    """Store vault master password in TPM2+polkit (if installed) or GNOME Keyring."""
-    try:
-        from tpm_polkit import is_tpm_polkit_installed, tpm_store_secret
-        if is_tpm_polkit_installed() and tpm_store_secret(vault_path, master_password):
-            return
-    except Exception:
-        pass
+    """Store vault master password in TPM2+polkit (if installed) or GNOME Keyring.
+
+    When TPM2+polkit is installed, never silently downgrade to GNOME Keyring, and
+    purge any stale Keyring copy once TPM2 sealing succeeds.
+    """
     resolved = str(vault_path.resolve())
+    if uses_tpm_polkit():
+        from tpm_polkit import tpm_store_secret
+        if not tpm_store_secret(vault_path, master_password):
+            raise RuntimeError("TPM2 + polkit mühürleme iptal edildi veya başarısız.")
+        try:
+            Secret.password_clear_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)
+        except GLib.Error:
+            pass
+        return
     label = f"Mühür · {vault_path.name}"
     Secret.password_store_sync(
         SECRET_SCHEMA,
@@ -114,15 +121,17 @@ def store_vault_secret(vault_path: Path, master_password: str) -> None:
 
 
 def lookup_vault_secret(vault_path: Path) -> str | None:
-    """Retrieve vault master password from TPM2+polkit (if installed) or GNOME Keyring."""
-    try:
-        from tpm_polkit import is_tpm_polkit_installed, tpm_lookup_secret
-        if is_tpm_polkit_installed():
-            val = tpm_lookup_secret(vault_path)
-            if val is not None:
-                return val
-    except Exception:
-        pass
+    """Retrieve vault master password from TPM2+polkit (if installed) or GNOME Keyring.
+
+    When TPM2+polkit is installed, fail closed: never fall back to GNOME Keyring
+    if polkit authorization is denied, cancelled, or fails.
+    """
+    if uses_tpm_polkit():
+        try:
+            from tpm_polkit import tpm_lookup_secret
+            return tpm_lookup_secret(vault_path)
+        except Exception:
+            return None
     resolved = str(vault_path.resolve())
     try:
         return Secret.password_lookup_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)

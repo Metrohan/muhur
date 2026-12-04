@@ -82,3 +82,30 @@ class BiometricUnlockTests(unittest.TestCase):
             finally:
                 bio.clear_vault_secret(synthetic)
             self.assertIsNone(bio.lookup_vault_secret(synthetic))
+
+    def test_tpm_polkit_lookup_fails_closed_without_keyring_fallback(self):
+        synthetic = Path("/tmp/parola-kasasi-tpm-fail-closed.kdbx")
+        with patch("tpm_polkit.is_tpm_polkit_installed", return_value=True), \
+             patch("tpm_polkit.tpm_lookup_secret", return_value=None) as mock_tpm, \
+             patch.object(bio.Secret, "password_lookup_sync", return_value="leaked-keyring-secret") as mock_keyring:
+            result = bio.lookup_vault_secret(synthetic)
+            self.assertIsNone(result)
+            mock_tpm.assert_called_once_with(synthetic)
+            mock_keyring.assert_not_called()
+
+    def test_tpm_polkit_store_clears_keyring_and_fails_closed(self):
+        synthetic = Path("/tmp/parola-kasasi-tpm-store.kdbx")
+        with patch("tpm_polkit.is_tpm_polkit_installed", return_value=True), \
+             patch("tpm_polkit.tpm_store_secret", return_value=True), \
+             patch.object(bio.Secret, "password_clear_sync") as mock_clear, \
+             patch.object(bio.Secret, "password_store_sync") as mock_store:
+            bio.store_vault_secret(synthetic, "super-secret")
+            mock_clear.assert_called_once()
+            mock_store.assert_not_called()
+
+        with patch("tpm_polkit.is_tpm_polkit_installed", return_value=True), \
+             patch("tpm_polkit.tpm_store_secret", return_value=False), \
+             patch.object(bio.Secret, "password_store_sync") as mock_store:
+            with self.assertRaises(RuntimeError):
+                bio.store_vault_secret(synthetic, "super-secret")
+            mock_store.assert_not_called()
