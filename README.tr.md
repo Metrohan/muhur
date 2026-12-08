@@ -11,10 +11,21 @@
 
 ---
 
-## 4 Adımda Kurulum (Windows + iPhone)
+## Windows’ta yerel kasa
 
-### 1. Ücretsiz Kişisel HTTPS Senkron Sunucunu Aç (2 dk)
-Sunucuya veya VPN'e ihtiyacın yok — kendi ücretsiz Cloudflare hesabında 2 dakikada açılır (verilerin cihazda AES-256-GCM ile şifrelenir, Cloudflare düz metin görmez):
+1. [Muhur-Setup.exe](https://github.com/Metrohan/muhur/releases/latest/download/Muhur-Setup.exe) dosyasını indirip kur.
+2. Bir deneme kasası için ana parola gir ve **Kilidi Aç** düğmesine bas. Yerel kullanım için sunucu ayarlarını boş bırak.
+3. **+ Yeni Kayıt** ile bir örnek kayıt ekle. Kasayı kilitleyip yeniden aç ve kaydın geldiğini kontrol et.
+4. **Acil Durum Kiti** ile şifreli yedek al, ardından [geri yüklemeyi](docs/FIRST-VAULT.md#windows-backup-and-restore) ayrı bir deneme ortamında doğrula.
+
+![İki örnek kaydın göründüğü Mühür Windows kasası](docs/windows-local-vault.png)
+
+[Kurucuyu doğrulama adımları](docs/FIRST-VAULT.md#verify-the-windows-installer) · [Güvenlik modeli](SECURITY.md) · [Fedora parmak izi denemesi](docs/FIRST-VAULT.md#fedora-gnome-fingerprint-demo)
+
+## İsteğe bağlı senkronizasyon (Windows + iPhone)
+
+### 1. Kişisel HTTPS senkron sunucunu aç
+Workers ve D1 kurulumu için bir Cloudflare hesabı gerekir. Şifreleme istemci tarafında yapılır.
 
 ```bash
 git clone https://github.com/Metrohan/muhur.git

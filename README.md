@@ -22,6 +22,17 @@
 
 ---
 
+## Windows quick start
+
+1. Download [Muhur-Setup.exe](https://github.com/Metrohan/muhur/releases/latest/download/Muhur-Setup.exe) from GitHub Releases and install it.
+2. Open Mühür, enter a master password for a new test vault, and choose **Kilidi Aç**. Leave the server settings empty for local use.
+3. Choose **+ Yeni Kayıt** to create a sample login. Lock the vault, reopen it, and check that the record is there.
+4. Use **Acil Durum Kiti** to make an encrypted backup and follow the [restore walkthrough](docs/FIRST-VAULT.md#windows-backup-and-restore).
+
+![Mühür Windows local vault with two fictional entries](docs/windows-local-vault.png)
+
+Read the [security model](SECURITY.md) and [download verification steps](docs/FIRST-VAULT.md#verify-the-windows-installer). For Fedora, [try a separate KeePass vault with fingerprint unlock](docs/FIRST-VAULT.md#fedora-gnome-fingerprint-demo).
+
 ## Why Mühür?
 
 Most password managers force a trade-off between proprietary cloud lock-in and clunky local-only tools. **Mühür** (*Turkish for "wax seal"*) gives you a native Apple Passwords / 1Password-grade experience while keeping **100% of your vault encrypted client-side**:
@@ -49,12 +60,12 @@ Most password managers force a trade-off between proprietary cloud lock-in and c
 
 ---
 
-## Quick Start: Windows + iPhone (Zero Server, Free HTTPS)
+## Optional sync: Windows + iPhone
 
-1. **Deploy your private free Cloudflare Workers sync relay (2 min):**
+1. **Deploy your private Cloudflare Workers sync relay:**
    See [`server-cloudflare/README.md`](server-cloudflare/README.md) (`npx wrangler d1 create` → `npx wrangler deploy` → one-time `POST /v1/bootstrap` to get your 43-char device token).
-2. **Install Mühür on Windows:**
-   Download and run [`Muhur-Setup.exe`](https://github.com/Metrohan/muhur/releases/latest/download/Muhur-Setup.exe). Open Mühür, expand **Server & Device Settings**, enter your `https://...workers.dev` URL + device token, and unlock with your master password.
+2. **Connect your Windows vault:**
+   In Mühür, expand **Server & Device Settings**, enter your `https://...workers.dev` URL + device token, and unlock with your master password.
 3. **Install Mühür on iPhone via SideStore / AltStore:**
    Add source URL `https://raw.githubusercontent.com/Metrohan/muhur/main/altstore-source.json` and install **Mühür**.
    Click **iPhone QR** on Windows and scan it in iPhone **Mühür → Pair → Scan QR** — done!
