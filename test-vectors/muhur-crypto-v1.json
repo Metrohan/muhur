@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "description": "Canonical cross-platform cryptographic test vectors for Mühür (Argon2id13 + record_v1 AES-256-GCM). Every client implementation (Python, Web Crypto / JS, Swift / CryptoKit, Rust) must reproduce and verify these exact outputs.",
+  "argon2id_vectors": [
+    {
+      "name": "ascii-standard",
+      "password_utf8": "correct horse battery staple",
+      "salt_hex": "000102030405060708090a0b0c0d0e0f",
+      "ops_limit": 3,
+      "mem_limit_bytes": 67108864,
+      "key_len": 32,
+      "expected_key_hex": "0d1a3c6523c8f06e4e0af9c515aa5b5448cfebd6838f2d52c3d8b6ef8ddc3c2e"
+    },
+    {
+      "name": "utf8-turkish-emoji",
+      "password_utf8": "Güçlü-Parola-🔐-2026",
+      "salt_hex": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+      "ops_limit": 3,
+      "mem_limit_bytes": 67108864,
+      "key_len": 32,
+      "expected_key_hex": "705a20be39469b3995474965c4c93f111b6b1d550901c7339cc7f50cf660d6ef"
+    },
+    {
+      "name": "empty-password",
+      "password_utf8": "",
+      "salt_hex": "11111111111111111111111111111111",
+      "ops_limit": 3,
+      "mem_limit_bytes": 67108864,
+      "key_len": 32,
+      "expected_key_hex": "04ab0bbc80b6cc5163c7444a2bdbf4e515e440f96af7130de148e0b8a0d2df20"
+    }
+  ],
+  "record_v1_vectors": [
+    {
+      "name": "utf8-credential",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "vault_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "record_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "revision_id": "cccccccccccccccccccccccccccccccc",
+      "aad_ascii": "parola-kasasi/record/1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:cccccccccccccccccccccccccccccccc",
+      "nonce_hex": "0102030405060708090a0b0c",
+      "plaintext_utf8": "{\"title\":\"Deneme 🔐\",\"username\":\"meto@example.com\",\"password\":\"örnek-şifre\"}",
+      "expected_envelope_hex": "0102030405060708090a0b0c7ec82ebc98f895a4768027227e76874d62b37e6a074f7ce7d42c9c56f0d71ba0a6deb9b20bc183dfd5d4db88b5b79d73fd9922c2f8bb4610450e7ba21d65163655bebd51d19436cd8e8dd91c895d21da26a78639fc94582302751522c90109e8"
+    },
+    {
+      "name": "empty-payload-boundary",
+      "key_hex": "ffffffffffffffffffffffffffffffff00000000000000000000000000000000",
+      "vault_id": "00000000000000000000000000000000",
+      "record_id": "11111111111111111111111111111111",
+      "revision_id": "22222222222222222222222222222222",
+      "aad_ascii": "parola-kasasi/record/1:00000000000000000000000000000000:11111111111111111111111111111111:22222222222222222222222222222222",
+      "nonce_hex": "000000000000000000000000",
+      "plaintext_utf8": "",
+      "expected_envelope_hex": "00000000000000000000000005fcf63f76ae371a09f93a3660b595b4"
+    },
+    {
+      "name": "tombstone-record",
+      "key_hex": "102030405060708090a0b0c0d0e0f000112233445566778899aabbccddeeff00",
+      "vault_id": "0123456789abcdef0123456789abcdef",
+      "record_id": "fedcba9876543210fedcba9876543210",
+      "revision_id": "deadbeefcafebabe0123456789abcdef",
+      "aad_ascii": "parola-kasasi/record/1:0123456789abcdef0123456789abcdef:fedcba9876543210fedcba9876543210:deadbeefcafebabe0123456789abcdef",
+      "nonce_hex": "aabbccddeeff001122334455",
+      "plaintext_utf8": "{\"deleted\":true,\"deleted_at\":\"2026-12-15T00:00:00Z\"}",
+      "expected_envelope_hex": "aabbccddeeff0011223344555e4108639e7e0440ce65b3f397ec1e22e97110f6f3a7a1a88aae9bd5835a85ce4ddb32cf46a34178f8cd63fd2a395cd1ddf9fd7a7fd7140a75ce08ed1d48fa2a6057c04c"
+    }
+  ]
+}

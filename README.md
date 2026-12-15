@@ -20,6 +20,9 @@
   🇹🇷 <strong><a href="README.tr.md">Türkçe Kurulum Rehberi (Windows + iPhone + Cloudflare)</a></strong>
 </p>
 
+> [!WARNING]
+> **Security Audit Status:** Mühür has **not** undergone an independent third-party security audit yet. Until an independent audit, signed releases, and full cross-platform test vectors are in place, avoid using Mühür as the sole store for critical or irreplaceable passwords without an independent backup. See [`THREAT_MODEL.md`](THREAT_MODEL.md) for scope and known limitations.
+
 ---
 
 ## Windows quick start
@@ -122,7 +125,7 @@ muhur/
 
 ## Security & License
 
-- Read the full threat model and cryptography specification in [`SECURITY.md`](SECURITY.md) and [`docs/RECORD-V1.md`](docs/RECORD-V1.md).
+- Read the formal threat model, audit status, and known limitations in [`THREAT_MODEL.md`](THREAT_MODEL.md), the Turkish security overview in [`SECURITY.md`](SECURITY.md), and the envelope specification in [`docs/RECORD-V1.md`](docs/RECORD-V1.md).
 - Run the full test suite:
   ```bash
   python3 -B -m unittest discover -s tests -v

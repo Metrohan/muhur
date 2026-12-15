@@ -9,6 +9,9 @@
   <a href="README.md">🇬🇧 English README</a>
 </p>
 
+> [!WARNING]
+> **Güvenlik Denetimi Durumu:** Mühür henüz **bağımsız bir üçüncü taraf güvenlik denetiminden geçmemiştir**. Bağımsız denetim, imzalı sürümler ve platformlar arası kriptografik test vektörleri tamamlanana kadar kritik/telafisi zor parolalar için tek başına birincil kasa olarak kullanmaman, mutlaka ayrı bir yedek tutman önerilir. Kapsam ve bilinen sınırlar için [`THREAT_MODEL.md`](THREAT_MODEL.md) dosyasına bak.
+
 ---
 
 ## Windows’ta yerel kasa

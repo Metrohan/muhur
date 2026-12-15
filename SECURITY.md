@@ -1,5 +1,7 @@
 # Güvenlik Modeli (Security)
 
+> **Denetim durumu:** Mühür henüz bağımsız bir üçüncü taraf güvenlik denetiminden geçmemiştir. Kritik parolalar için ayrı bir yedek tutmadan tek başına kullanmaman önerilir. Ayrıntılı tehdit modeli, kapsam dışı senaryolar ve bilinen sınırlar için [`THREAT_MODEL.md`](THREAT_MODEL.md) dosyasına bak.
+
 Mühür, **sıfır bilgi (zero-knowledge)** ilkesiyle tasarlanmıştır:
 
 - **Yerel kasa (Linux masaüstü):** Standart KeePassXC `.kdbx` formatında saklanır; tüm yazımlar dosya kilidi + geçici kopya + geri okuma doğrulaması + sahibine kısıtlı izin + `fsync` + atomik `os.replace` ile çakışma korumalıdır.
