@@ -109,6 +109,7 @@ console.log('OK:' + vectors.record_v1_vectors.length);
             cwd=ROOT / "docs",
             input=VECTORS_PATH.read_text(encoding="utf-8"),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=True,
         )
