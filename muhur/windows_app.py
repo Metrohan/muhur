@@ -35,6 +35,7 @@ from emergency_kit import (
 )
 from import_csv import plan_import
 from platform_compat import restrict_to_owner, soften_console_encoding
+from tls_context import tls_context
 from keepass_reader import Entry, generate_password
 from qr_code import build_pairing_uri, render_qr_png
 from record_v1 import open_record, seal
@@ -728,12 +729,16 @@ class WindowsVaultState:
         return 200, {"ok": True, "title": entry.title, "updated": True}
 
 
+# 64x64 PNG of assets/muhur-icon-rounded-256.png: the taskbar icon of the Edge/Chrome --app window.
+FAVICON_DATA_URI = "data:image/png;base64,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"
+
 UI_HTML = """<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mühür</title>
+<link rel="icon" type="image/png" href="""" + FAVICON_DATA_URI + """">
 <style>
   :root { --bg:#14171a; --card:#1b2026; --card2:#222830; --em:#10b981; --em2:#34d399; --txt:#f3f6f4; --mut:#9ca3af; }
   * { box-sizing:border-box; }
@@ -748,8 +753,12 @@ UI_HTML = """<!DOCTYPE html>
   input, textarea { width:100%; background:#111418; color:var(--txt); border:1px solid rgba(255,255,255,.1); border-radius:10px; padding:9px 12px; font:inherit; }
   .wrap { max-width:980px; margin:20px auto; padding:0 16px; }
   .card { background:var(--card); border:1px solid rgba(255,255,255,.07); border-radius:16px; padding:20px; margin-bottom:16px; }
-  .grid { display:grid; grid-template-columns:320px 1fr; gap:16px; }
-  @media(max-width:740px){ .grid{ grid-template-columns:1fr; } }
+  .grid { display:grid; grid-template-columns:minmax(0,320px) minmax(0,1fr); gap:16px; }
+  .grid > .card { min-width:0; }
+  @media(max-width:900px){ .grid{ grid-template-columns:minmax(0,1fr); } }
+  .sub, code, h2 { overflow-wrap:anywhere; word-break:break-word; }
+  .item > div:first-child { min-width:0; flex:1; }
+  .item strong, .item .sub { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .list { max-height:66vh; overflow:auto; display:flex; flex-direction:column; gap:6px; margin-top:10px; }
   .item { text-align:left; padding:10px 12px; border-radius:12px; background:transparent; border:1px solid transparent; display:flex; justify-content:space-between; align-items:center; }
   .item:hover, .item.active { background:rgba(16,185,129,.14); border-color:rgba(16,185,129,.35); }
@@ -802,7 +811,7 @@ UI_HTML = """<!DOCTYPE html>
   <div id="plain-warn" class="hidden" style="background:#78350f;color:#fde68a;border:1px solid #f59e0b;border-radius:10px;padding:10px 14px;margin:0 0 12px;font-size:12.5px"></div>
   <div id="app-view" class="grid hidden">
     <div class="card">
-      <input id="q" placeholder="Başlık, kullanıcı, site ara…" oninput="renderList()">
+      <input id="q" name="muhur-filter" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Başlık, kullanıcı, site ara…" oninput="renderList()">
       <div id="list" class="list"></div>
     </div>
     <div class="card" id="detail">
@@ -895,6 +904,28 @@ async function doSync(){
     toast('Senkronize edildi ('+entries.length+' kayıt)');
   } catch(e){ toast(e.message); }
 }
+async function refreshEntries(){
+  if(document.getElementById('app-view').classList.contains('hidden')) return;
+  if(!document.getElementById('modal').classList.contains('hidden')) return;
+  try {
+    const st = await api('/state');
+    if(!st.unlocked){ doLockView(); return; }
+    const next = st.entries || [];
+    if(JSON.stringify(next) === JSON.stringify(entries)) return;
+    entries = next;
+    renderList();
+    const cur = entries.find(x=>x.uuid===selectedId);
+    if(cur) renderDetail(cur);
+  } catch(_) {}
+}
+setInterval(()=>{ if(!document.hidden) refreshEntries(); }, 4000);
+window.addEventListener('focus', refreshEntries);
+function doLockView(){
+  entries = []; selectedId = null;
+  document.getElementById('app-view').classList.add('hidden');
+  document.getElementById('top-actions').classList.add('hidden');
+  document.getElementById('lock-view').classList.remove('hidden');
+}
 function renderList(){
   const q = (document.getElementById('q').value||'').toLowerCase().trim();
   const box = document.getElementById('list');
@@ -922,7 +953,7 @@ function renderDetail(e){
     <div class="field" style="margin-top:14px"><label>Kullanıcı adı</label><div class="row"><code>${esc(e.username||'—')}</code>${e.username?`<button onclick="copyTxt(${JSON.stringify(e.username)},'Kullanıcı adı')">Kopyala</button>`:''}</div></div>
     <div class="field"><label>Parola</label><div class="row"><code id="pw-view">••••••••</code><button onclick="togglePw(${JSON.stringify(e.uuid)})" id="pw-toggle">Göster</button><button class="primary" onclick="copyTxt(${JSON.stringify(e.password)},'Parola')">Parolayı Kopyala</button></div></div>
     <div id="totp-box"></div>
-    <div class="field"><label>Site</label><div class="sub">${esc(e.url||'—')}</div></div>
+    <div class="field"><label>Site</label><div class="row" style="margin-top:0"><div class="sub" style="flex:1;min-width:0">${esc(e.url||'—')}</div>${e.url?`<button onclick="openSite(${JSON.stringify(e.url)})">Siteye Git</button>`:''}</div></div>
     ${e.plain_notes?`<div class="field"><label>Notlar</label><div class="sub" style="white-space:pre-wrap">${esc(e.plain_notes)}</div></div>`:''}
   `;
   if(e.has_totp){
@@ -938,6 +969,12 @@ function renderDetail(e){
     refreshTotp();
     totpTimer = setInterval(refreshTotp, 1000);
   }
+}
+function openSite(raw){
+  let u;
+  try { u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : 'https://'+raw); } catch(_) { toast('Geçersiz adres'); return; }
+  if(u.protocol !== 'https:' && u.protocol !== 'http:'){ toast('Yalnızca http/https adresleri açılır'); return; }
+  window.open(u.href, '_blank', 'noopener,noreferrer');
 }
 function togglePw(id){
   const e = entries.find(x=>x.uuid===id); const v = document.getElementById('pw-view'); const b = document.getElementById('pw-toggle');
@@ -1261,7 +1298,7 @@ def make_handler(state: WindowsVaultState):
                 if path == "/api/check-update":
                     try:
                         req = Request(GITHUB_LATEST_RELEASE_API, headers={"User-Agent": f"Muhur/{APP_VERSION}"})
-                        with urlopen(req, timeout=5.0) as resp:
+                        with urlopen(req, timeout=5.0, context=tls_context()) as resp:
                             rel = json.loads(resp.read().decode("utf-8"))
                         latest = str(rel.get("tag_name") or "").lstrip("v")
                         url = str(rel.get("html_url") or "https://github.com/Metrohan/muhur/releases")
