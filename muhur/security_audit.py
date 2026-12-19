@@ -10,6 +10,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from keepass_reader import Entry
+from tls_context import tls_context
 from totp import extract_totp_uri
 
 
@@ -124,7 +125,7 @@ def check_hibp_k_anonymity(password: str, timeout: float = 5.0, fetcher=None) ->
             headers={"User-Agent": "Muhur-Password-Audit/1.0", "Add-Padding": "true"},
         )
         try:
-            with urlopen(req, timeout=timeout) as resp:
+            with urlopen(req, timeout=timeout, context=tls_context()) as resp:
                 body = resp.read().decode("ascii", errors="ignore")
         except URLError as err:
             raise ValueError("HIBP servisine ulaşılamadı.") from err

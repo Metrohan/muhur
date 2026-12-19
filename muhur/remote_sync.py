@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 from keepass_reader import Entry
 from record_v1 import open_record, seal
 import sodium
+from tls_context import tls_context
 
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "parola-kasasi"
 DEFAULT_SERVER_URL = "http://127.0.0.1:8732"
@@ -187,7 +188,7 @@ class RemoteSyncClient:
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = Request(self.server_url + path, data=data, headers=headers, method=method)
         try:
-            with urlopen(req, timeout=self.timeout) as resp:
+            with urlopen(req, timeout=self.timeout, context=tls_context()) as resp:
                 raw = resp.read()
                 return resp.status, (json.loads(raw) if raw else None)
         except HTTPError as error:

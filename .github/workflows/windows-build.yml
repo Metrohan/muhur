@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install build dependencies
-        run: python -m pip install --upgrade pip pyinstaller cryptography pynacl pillow
+        run: python -m pip install --upgrade pip pyinstaller cryptography pynacl pillow certifi
       # Widens coverage only: with the CLI present the 12 KDBX tests run instead of
       # skipping. Left non-fatal so a Chocolatey outage cannot block a release.
       - name: Install KeePassXC CLI (optional, widens coverage)
@@ -43,7 +43,9 @@ jobs:
             --paths muhur ^
             --name Muhur ^
             --icon windows/muhur.ico ^
+            --collect-data certifi ^
             windows_app.py
+          if not exist dist\Muhur\_internal\certifi\cacert.pem (echo certifi CA bundle missing from the bundle & exit /b 1)
         shell: cmd
       - name: Build Muhur-Setup.exe with Inno Setup
         run: |
