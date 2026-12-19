@@ -109,3 +109,30 @@ class BiometricUnlockTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 bio.store_vault_secret(synthetic, "super-secret")
             mock_store.assert_not_called()
+
+    def test_keyring_lookup_reconnects_after_stale_session(self):
+        synthetic = Path("/tmp/parola-kasasi-stale-keyring.kdbx")
+        stale_err = bio.GLib.Error("org.freedesktop.DBus.Error.ServiceUnknown")
+        with patch("tpm_polkit.is_tpm_polkit_installed", return_value=False), \
+             patch.object(bio.Secret.Service, "disconnect") as mock_disconnect, \
+             patch.object(
+                 bio.Secret,
+                 "password_lookup_sync",
+                 side_effect=[stale_err, "recovered-secret"],
+             ) as mock_lookup:
+            result = bio.lookup_vault_secret(synthetic)
+            self.assertEqual(result, "recovered-secret")
+            mock_disconnect.assert_called_once()
+            self.assertEqual(mock_lookup.call_count, 2)
+
+        with patch("tpm_polkit.is_tpm_polkit_installed", return_value=False), \
+             patch.object(bio.Secret.Service, "disconnect") as mock_disconnect, \
+             patch.object(
+                 bio.Secret,
+                 "password_lookup_sync",
+                 side_effect=[stale_err, "recovered-secret"],
+             ) as mock_lookup:
+            self.assertTrue(bio.has_vault_secret(synthetic))
+            mock_disconnect.assert_called_once()
+            self.assertEqual(mock_lookup.call_count, 2)
+

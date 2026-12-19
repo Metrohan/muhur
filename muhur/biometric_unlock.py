@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 
 import gi
@@ -82,15 +83,32 @@ def uses_tpm_polkit() -> bool:
         return False
 
 
+def _reset_keyring_session() -> None:
+    """Drop libsecret's cached D-Bus/SecretService session (e.g. after keyring daemon restart)."""
+    try:
+        Secret.Service.disconnect()
+    except Exception:
+        pass
+
+
+def _keyring_lookup_with_reconnect(resolved: str) -> str | None:
+    try:
+        return Secret.password_lookup_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)
+    except GLib.Error:
+        _reset_keyring_session()
+        try:
+            return Secret.password_lookup_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)
+        except GLib.Error as error:
+            print(f"[muhur] GNOME Keyring lookup failed after reconnect: {error}", file=sys.stderr)
+            return None
+
+
 def has_vault_secret(vault_path: Path) -> bool:
     """Non-interactive check whether a vault secret is configured (never triggers pkexec)."""
     if uses_tpm_polkit():
         return True
     resolved = str(vault_path.resolve())
-    try:
-        return Secret.password_lookup_sync(SECRET_SCHEMA, {"vault_path": resolved}, None) is not None
-    except GLib.Error:
-        return False
+    return _keyring_lookup_with_reconnect(resolved) is not None
 
 
 def store_vault_secret(vault_path: Path, master_password: str) -> None:
@@ -110,14 +128,25 @@ def store_vault_secret(vault_path: Path, master_password: str) -> None:
             pass
         return
     label = f"Mühür · {vault_path.name}"
-    Secret.password_store_sync(
-        SECRET_SCHEMA,
-        {"vault_path": resolved},
-        Secret.COLLECTION_DEFAULT,
-        label,
-        master_password,
-        None,
-    )
+    try:
+        Secret.password_store_sync(
+            SECRET_SCHEMA,
+            {"vault_path": resolved},
+            Secret.COLLECTION_DEFAULT,
+            label,
+            master_password,
+            None,
+        )
+    except GLib.Error:
+        _reset_keyring_session()
+        Secret.password_store_sync(
+            SECRET_SCHEMA,
+            {"vault_path": resolved},
+            Secret.COLLECTION_DEFAULT,
+            label,
+            master_password,
+            None,
+        )
 
 
 def lookup_vault_secret(vault_path: Path) -> str | None:
@@ -133,10 +162,7 @@ def lookup_vault_secret(vault_path: Path) -> str | None:
         except Exception:
             return None
     resolved = str(vault_path.resolve())
-    try:
-        return Secret.password_lookup_sync(SECRET_SCHEMA, {"vault_path": resolved}, None)
-    except GLib.Error:
-        return None
+    return _keyring_lookup_with_reconnect(resolved)
 
 
 def clear_vault_secret(vault_path: Path) -> None:
