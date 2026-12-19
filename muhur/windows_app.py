@@ -432,10 +432,23 @@ class WindowsVaultState:
             payload = entry_payload_bytes(entry)
             rec_id = entry_record_id(entry)
             rev_id = entry_revision_id(payload)
-            b64 = b64encode(seal(key, payload, self.vault_id, rec_id, rev_id)).decode("ascii")
+            sealed = seal(key, payload, self.vault_id, rec_id, rev_id)
+            # Prove the record reads back before it reaches disk. Otherwise a
+            # record this machine cannot open is dropped silently from the list
+            # (see _decrypt_all_locked) and the user just sees no entry.
+            try:
+                if open_record(key, sealed, self.vault_id, rec_id, rev_id) != payload:
+                    raise ValueError("içerik uyuşmadı")
+            except Exception as error:
+                raise ValueError(
+                    f"Kayıt şifrelendi ama geri açılamadı ({type(error).__name__}: {error}). Kaydedilmedi."
+                ) from error
+            b64 = b64encode(sealed).decode("ascii")
             self._envelopes[rec_id] = {"seq": 0, "record": rec_id, "revision": rev_id, "envelope": b64}
             self._save_envelopes()
             self._entries, _ = self._decrypt_all_locked(key)
+            if not any(e.uuid == entry.uuid for e in self._entries):
+                raise ValueError("Kayıt diske yazıldı ama listede okunamadı. Dosya: " + str(self.env_path))
             self._unlocked_at = time.monotonic()
         if not defer_sync and self.server_url and self.read_device_token():
             try:
@@ -907,7 +920,7 @@ function renderDetail(e){
       </div>
     </div>
     <div class="field" style="margin-top:14px"><label>Kullanıcı adı</label><div class="row"><code>${esc(e.username||'—')}</code>${e.username?`<button onclick="copyTxt(${JSON.stringify(e.username)},'Kullanıcı adı')">Kopyala</button>`:''}</div></div>
-    <div class="field"><label>Parola</label><div class="row"><button class="primary" onclick="copyTxt(${JSON.stringify(e.password)},'Parola')">Parolayı Kopyala</button></div></div>
+    <div class="field"><label>Parola</label><div class="row"><code id="pw-view">••••••••</code><button onclick="togglePw(${JSON.stringify(e.uuid)})" id="pw-toggle">Göster</button><button class="primary" onclick="copyTxt(${JSON.stringify(e.password)},'Parola')">Parolayı Kopyala</button></div></div>
     <div id="totp-box"></div>
     <div class="field"><label>Site</label><div class="sub">${esc(e.url||'—')}</div></div>
     ${e.plain_notes?`<div class="field"><label>Notlar</label><div class="sub" style="white-space:pre-wrap">${esc(e.plain_notes)}</div></div>`:''}
@@ -925,6 +938,13 @@ function renderDetail(e){
     refreshTotp();
     totpTimer = setInterval(refreshTotp, 1000);
   }
+}
+function togglePw(id){
+  const e = entries.find(x=>x.uuid===id); const v = document.getElementById('pw-view'); const b = document.getElementById('pw-toggle');
+  if(!e || !v || !b) return;
+  const shown = b.textContent === 'Gizle';
+  v.textContent = shown ? '••••••••' : (e.password || '—');
+  b.textContent = shown ? 'Göster' : 'Gizle';
 }
 function copyTxt(val, label){
   navigator.clipboard.writeText(val).then(()=>toast(label+' kopyalandı'));
