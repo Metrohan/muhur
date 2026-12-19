@@ -52,7 +52,7 @@ def _current_user_account() -> str | None:
     try:
         result = subprocess.run(
             ["whoami"],
-            capture_output=True, text=True, timeout=10, check=False,
+            capture_output=True, text=True, errors="replace", timeout=10, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -72,7 +72,7 @@ def _current_user_sid() -> str | None:
     try:
         result = subprocess.run(
             ["whoami", "/user", "/fo", "csv", "/nh"],
-            capture_output=True, text=True, timeout=10, check=False,
+            capture_output=True, text=True, errors="replace", timeout=10, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -99,7 +99,7 @@ def _ace_principals(path: Path) -> list[str] | None:
     try:
         result = subprocess.run(
             ["icacls", str(path)],
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True, text=True, errors="replace", timeout=30, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -156,7 +156,7 @@ def restrict_to_owner(path: Path | str, *, directory: bool = False) -> bool:
     for argv in (restrict, ["icacls", str(target), "/reset"], restrict):
         try:
             result = subprocess.run(
-                argv, capture_output=True, text=True, timeout=30, check=False,
+                argv, capture_output=True, text=True, errors="replace", timeout=30, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
             return False
