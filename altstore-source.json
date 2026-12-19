@@ -17,9 +17,9 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "0.3.2",
-          "date": "2026-12-03",
-          "localizedDescription": "Windows ACL güvenliği, Windows CSV içe aktarım, Acil Durum Kiti & HIBP, TLS doğrulama uyarısı, artımlı senkronizasyon, eklenti popup düzeltmesi ve kararlı güncelleme akışı.",
+          "version": "0.3.3",
+          "date": "2026-12-19",
+          "localizedDescription": "Windows başlangıç çökmesi düzeltmesi (whoami/icacls çıktısı çözülemediğinde). Windows ACL güvenliği, Windows CSV içe aktarım, Acil Durum Kiti & HIBP, TLS doğrulama uyarısı, artımlı senkronizasyon, eklenti popup düzeltmesi ve kararlı güncelleme akışı.",
           "downloadURL": "https://github.com/Metrohan/muhur/releases/latest/download/Muhur-sideload.ipa",
           "size": 2563974,
           "minOSVersion": "17.0"
