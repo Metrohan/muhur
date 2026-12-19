@@ -17,9 +17,9 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "0.3.3",
+          "version": "0.3.4",
           "date": "2026-12-19",
-          "localizedDescription": "Windows başlangıç çökmesi düzeltmesi (whoami/icacls çıktısı çözülemediğinde). Windows ACL güvenliği, Windows CSV içe aktarım, Acil Durum Kiti & HIBP, TLS doğrulama uyarısı, artımlı senkronizasyon, eklenti popup düzeltmesi ve kararlı güncelleme akışı.",
+          "localizedDescription": "Firefox 115 ESR desteği, Windows parola göster/gizle ve kayıt doğrulaması, başlangıç çökmesi düzeltmesi. Windows ACL güvenliği, Windows CSV içe aktarım, Acil Durum Kiti & HIBP, TLS doğrulama uyarısı, artımlı senkronizasyon, eklenti popup düzeltmesi ve kararlı güncelleme akışı.",
           "downloadURL": "https://github.com/Metrohan/muhur/releases/latest/download/Muhur-sideload.ipa",
           "size": 2563974,
           "minOSVersion": "17.0"
