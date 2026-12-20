@@ -715,3 +715,23 @@ class DamagedVaultTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UiHtmlTests(unittest.TestCase):
+    def test_favicon_is_a_real_data_uri(self):
+        import re
+        html = windows_app.UI_HTML
+        self.assertNotIn("__FAVICON__", html)
+        self.assertRegex(html, r'<link rel="icon" type="image/png" href="data:image/png;base64,[A-Za-z0-9+/=]{500,}">')
+
+    def test_no_inline_handler_nests_double_quotes_from_json(self):
+        # onclick="f(${JSON.stringify(x)})" closes the attribute at the first
+        # quote JSON.stringify emits, so the button silently does nothing.
+        import re
+        self.assertIsNone(re.search(r'onclick="[^"]*JSON\.stringify', windows_app.UI_HTML))
+
+    def test_detail_buttons_use_the_delegated_handler(self):
+        html = windows_app.UI_HTML
+        for act in ("copy", "copy-pw", "toggle-pw", "open-site"):
+            self.assertIn(f'data-act="{act}"', html)
+            self.assertIn(f"act === '{act}'", html)
