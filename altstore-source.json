@@ -17,9 +17,9 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "0.3.5",
-          "date": "2026-12-19",
-          "localizedDescription": "Windows: Siteye Git düğmesi, eklentiden kaydedilenlerin anında görünmesi, görev çubuğu ikonu, taşma düzeltmeleri, eski Windows için sertifika paketi. Firefox 115 ESR desteği. Windows ACL güvenliği, Windows CSV içe aktarım, Acil Durum Kiti & HIBP, TLS doğrulama uyarısı, artımlı senkronizasyon, eklenti popup düzeltmesi ve kararlı güncelleme akışı.",
+          "version": "0.3.6",
+          "date": "2026-12-20",
+          "localizedDescription": "Windows: çalışmayan Göster, Kopyala ve Siteye Git düğmeleri ile görev çubuğu ikonu düzeltildi.",
           "downloadURL": "https://github.com/Metrohan/muhur/releases/latest/download/Muhur-sideload.ipa",
           "size": 2563974,
           "minOSVersion": "17.0"
