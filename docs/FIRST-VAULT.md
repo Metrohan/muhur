@@ -16,7 +16,7 @@ Compare it with the SHA-256 digest GitHub lists for that exact asset. If you use
 gh api repos/Metrohan/muhur/releases/latest --jq '.assets[] | select(.name == "Muhur-Setup.exe") | .digest'
 ```
 
-`v0.3.6` Windows installer SHA-256: `5e8c88ec96efd8fb78d1e8b8c4693408010241abf89fd272403d676f6ba38713`.
+`v0.3.7` Windows installer SHA-256: `9f940441b40b17c288c6a7ce0c03b0cf7c549cc9c4d3ffc98a4b2d5454b44de3`.
 
 The digest verifies the downloaded bytes against GitHub's release metadata. See [the security model](../SECURITY.md) for the vault format and reporting instructions.
 
