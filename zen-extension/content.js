@@ -284,7 +284,17 @@
         item.append(col, tag);
         item.addEventListener("click", async () => {
           const cred = await api.runtime.sendMessage({ type: "GET_CREDENTIAL", id: m.id });
-          if (cred?.ok) applyFill(input, cred.username, cred.password, cred.totp, cred.totp_remaining);
+          if (cred?.ok) {
+            applyFill(input, cred.username, cred.password, cred.totp, cred.totp_remaining);
+            return;
+          }
+          let err = box.querySelector(".pk-err");
+          if (!err) {
+            err = document.createElement("div");
+            err.className = "pk-msg pk-err";
+            box.insertBefore(err, box.children[1] || null);
+          }
+          err.textContent = cred?.error || "Alınamadı.";
         });
         box.appendChild(item);
       }
@@ -305,6 +315,10 @@
     }
 
     shadow.appendChild(box);
+    // Another call may have attached its popover while this one awaited the
+    // background script; remove it here, with no await in between, so no
+    // popover is left that closePopover() cannot reach.
+    closePopover();
     document.documentElement.appendChild(host);
     popoverHost = host;
 
