@@ -57,8 +57,8 @@ Most password managers force a trade-off between proprietary cloud lock-in and c
 | --- | --- | --- |
 | **Windows 10 / 11** | [`Muhur-Setup.exe`](https://github.com/Metrohan/muhur/releases/latest/download/Muhur-Setup.exe) | Double-click installer (no admin required) |
 | **iPhone (iOS 17+)** | [`Muhur-sideload.ipa`](https://github.com/Metrohan/muhur/releases/latest/download/Muhur-sideload.ipa) | Add SideStore source: `https://raw.githubusercontent.com/Metrohan/muhur/main/altstore-source.json` |
-| **Chrome / Edge / Brave** | [`muhur-chrome-0.3.6.zip`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-chrome-0.3.6.zip) | Unzip → `chrome://extensions` → Developer Mode → Load Unpacked |
-| **Zen / Firefox** | [`muhur-0.3.6.xpi`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-0.3.6.xpi) | Install `.xpi` or sign via `zen-extension/sign_xpi.sh` |
+| **Chrome / Edge / Brave** | [`muhur-chrome-0.3.7.zip`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-chrome-0.3.7.zip) | Unzip → `chrome://extensions` → Developer Mode → Load Unpacked |
+| **Zen / Firefox** | [`muhur-0.3.7.xpi`](https://github.com/Metrohan/muhur/releases/latest/download/muhur-0.3.7.xpi) | Install `.xpi` or sign via `zen-extension/sign_xpi.sh` |
 | **Linux Desktop** | Source (`python3 -B desktop.py`) | GTK4 + Libadwaita + KeePassXC CLI |
 
 ---
@@ -73,7 +73,7 @@ Most password managers force a trade-off between proprietary cloud lock-in and c
    Add source URL `https://raw.githubusercontent.com/Metrohan/muhur/main/altstore-source.json` and install **Mühür**.
    Click **iPhone QR** on Windows and scan it in iPhone **Mühür → Pair → Scan QR** — done!
 4. **Add Chrome / Edge Autofill:**
-   Unzip `muhur-chrome-0.3.6.zip` → load unpacked in `chrome://extensions` → click **Eklenti Belirteci** in Mühür Windows and paste the bridge token into the extension popup.
+   Unzip `muhur-chrome-0.3.7.zip` → load unpacked in `chrome://extensions` → click **Eklenti Belirteci** in Mühür Windows and paste the bridge token into the extension popup.
 
 ---
 

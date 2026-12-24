@@ -17,9 +17,9 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "0.3.6",
-          "date": "2026-12-20",
-          "localizedDescription": "Windows: çalışmayan Göster, Kopyala ve Siteye Git düğmeleri ile görev çubuğu ikonu düzeltildi.",
+          "version": "0.3.7",
+          "date": "2026-12-24",
+          "localizedDescription": "Tarayıcı eklentisi: doldurma penceresinin bazen kapanmama hatası düzeltildi; hesap alınamazsa hata gösterilir.",
           "downloadURL": "https://github.com/Metrohan/muhur/releases/latest/download/Muhur-sideload.ipa",
           "size": 2563974,
           "minOSVersion": "17.0"
